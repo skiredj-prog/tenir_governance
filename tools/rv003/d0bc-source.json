@@ -2,6 +2,6 @@
  "archive_name": "RV003_DEV3_D0BC_20261118T020835Z.zip",
  "archive_sha256": "08c05aabbe1014c5f0ce602f72c4b3b9301635e19a70bf5bbbdcccae428f2cd3",
  "archive_bytes": 9391984,
- "url": null,
+ "url": "https://drive.google.com/uc?export=download&id=1lNcNqt945xhwBH4K8DuPvFpIjXn_AFsq",
  "note": "url: HTTPS direct download, no login. Trust rests on archive_sha256, not on the host. While url is null the verify job is skipped: nothing is verified."
 }
