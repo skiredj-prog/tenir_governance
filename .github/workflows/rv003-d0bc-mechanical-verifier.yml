@@ -117,7 +117,8 @@ jobs:
         id: run
         shell: bash
         run: |
-          set -uo pipefail
+          # GitHub runs bash with -e: turn it off so exit code 2 (trace finding) reaches the summary.
+          set +e -uo pipefail
           cd "$W/out"
           python -I "$GITHUB_WORKSPACE/tools/rv003/verify_rv003_d0bc.py" "$W/in/archive.zip" \
             "$GITHUB_WORKSPACE/tools/rv003/RV003_DEV3_D0BC_20261118T020835Z.zip.sha256.json" \
