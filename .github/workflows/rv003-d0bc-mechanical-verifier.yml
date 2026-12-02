@@ -5,9 +5,10 @@
 # tools/rv003/verify_rv003_d0bc.py (stdlib only). The verifier re-reads files: it does
 # not import or execute the candidate, the producer's harness or the producer's recount.
 #
-# Label it can give: VERIFIE_PAR_REJEU_MECANIQUE (with or without a trace finding) or
-# ECHEC_VERIFICATION. It is NOT an independent witness, NOT a human review, NOT a
-# certification or qualification, and it lifts no HOLD.
+# Labels it can give: INTEGRITY_VERIFIED, INTEGRITY_VERIFIED_WITH_TRACE_FINDING or
+# INTEGRITY_CHECK_FAILED. Integrity never qualifies causality (PMO decision 2026-12-02):
+# a trace finding stays an open causal gap. It is NOT an independent witness, NOT a human
+# review, NOT a certification or qualification, and it lifts no HOLD.
 #
 # Limits, recorded in the report:
 # - The verifier was written on 2026-11-29 by an AI assistant, after the 18/11 run:
@@ -46,7 +47,7 @@ env:
   PINNED_ARCHIVE_SHA256: "08c05aabbe1014c5f0ce602f72c4b3b9301635e19a70bf5bbbdcccae428f2cd3"
   PINNED_ARCHIVE_BYTES: "9391984"
   PINNED_SIDECAR_SHA256: "b4a4f8076ada42736b1f5937d9947150c095354f30ed47d2606d602c8a6dd618"
-  PINNED_VERIFIER_SHA256: "bfcaba0f05e3eff3819a3dc4dc5ac3a9427ed9304a6a2fd72152d249c4afa7b2"
+  PINNED_VERIFIER_SHA256: "0690fe24e401388f005d12d72741a2280a29c66e7e66686e2506b8d4950d84bf"
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:
@@ -131,12 +132,12 @@ jobs:
           print(f"## RV-003 D0BC: **{r['etiquette']}** (exit {rc})\n")
           for k, v in r["controles"].items():
               print(f"- {k}: {'PASS' if v else 'FAIL'}")
-          print(f"- trace finding: {r['chaine_causale']['count']} (see report)")
+          print(f"- trace finding: {r['chaine_causale']['count']} (open causal gap; causality: {r['causalite']['qualification']})")
           print(f"- refusal self-test: {'all refused' if r.get('refus_attendus_obtenus') else 'NOT all refused'}")
           print("\n> Mechanical replay by a verifier written after the run, triggered from the owner's account. "
                 "Not an independent witness, not a human review, not a qualification. Lifts no HOLD.")
           PY
-          if [ "$rc" = "2" ]; then echo "::warning::trace finding (D0-T08-a causal chain): hard checks pass, decision pending"; fi
+          if [ "$rc" = "2" ]; then echo "::warning::INTEGRITY_VERIFIED_WITH_TRACE_FINDING: D0-T08-a prev_event_id chain is an open causal gap, not a causality qualification"; fi
           if [ "$rc" != "0" ] && [ "$rc" != "2" ]; then exit 1; fi
           python -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("refus_attendus_obtenus") else 1)' "$W/out/rapport-d0bc.json"
       - name: Upload report only (never the archive)

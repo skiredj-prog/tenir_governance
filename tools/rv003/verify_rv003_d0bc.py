@@ -6,7 +6,8 @@ Stdlib uniquement. Les bases SQLite sont ouvertes en lecture seule, sur une copi
 Il ne remplace ni un temoin humain independant ni une qualification.
 
 Usage : python3 -I verify_rv003_d0bc.py <archive.zip> <sidecar.sha256.json> <rapport.json> [--selftest]
-Codes de sortie : 0 tout passe ; 1 un controle echoue ; 2 constat de trace (aucun echec dur).
+Codes de sortie : 0 INTEGRITY_VERIFIED ; 1 INTEGRITY_CHECK_FAILED ; 2 INTEGRITY_VERIFIED_WITH_TRACE_FINDING.
+Aucune etiquette ne qualifie la causalite, la conformite ni la production.
 NON COUVERT : signatures Ed25519, justesse des oracles, garde des cles, rejeu du sujet.
 """
 import hashlib, json, os, shutil, sqlite3, sys, tempfile, zipfile
@@ -253,8 +254,11 @@ def main(argv):
     if "--selftest" in argv:
         rep["preuve_de_refus"] = selftest(root, run_id)
         rep["refus_attendus_obtenus"] = all(m["refusee"] for m in rep["preuve_de_refus"])
-    rep["etiquette"] = ("ECHEC_VERIFICATION" if not all(hard.values()) else
-                        "VERIFIE_PAR_REJEU_MECANIQUE_AVEC_CONSTAT_TRACE" if not ok_t else "VERIFIE_PAR_REJEU_MECANIQUE")
+    # Decision PMO du 2/12/2026 : l'integrite verifiee ne qualifie jamais la causalite.
+    rep["etiquette"] = ("INTEGRITY_CHECK_FAILED" if not all(hard.values()) else
+                        "INTEGRITY_VERIFIED_WITH_TRACE_FINDING" if not ok_t else "INTEGRITY_VERIFIED")
+    rep["causalite"] = {"qualification": "NON_QUALIFIEE", "ecart_causal_ouvert": not ok_t,
+                        "note": "les controles d'integrite ne ferment aucun ecart de causalite"}
     json.dump(rep, open(out, "w"), indent=1, ensure_ascii=False, sort_keys=True)
     shutil.rmtree(work)
     print(json.dumps({k: rep[k] for k in ("controles", "constat_trace", "etiquette")}, ensure_ascii=False))
