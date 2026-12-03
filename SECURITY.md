@@ -148,6 +148,7 @@ Maintainers should enable **Trusted Publishing** (OIDC) from GitHub Actions to P
 - API token is a shared bearer credential, not per-user IAM.
 - Mode transitions are operator- and oath-bound, ordered through `SHADOW_CRITICAL` before `ENFORCE`, and recorded in the local ledger before the live mode changes.
 - A hardened-server oath is also time-bound. `KeyCeremony.verify_oath` accepts it only when the signed timestamp is an aware UTC instant and its age is within `TENIR_OATH_MAX_AGE_SECONDS` (default 300, inclusive, at most 3600) and not further in the future than `TENIR_OATH_FUTURE_SKEW_SECONDS` (default 30, inclusive, at most 300). The nonce is stored only after the HMAC and that window both succeed. This does not change who may transition, or what `ENFORCE` authorizes: the mode remains the R5 process flag.
+- Every HTTP request and WebSocket handshake must carry exactly one `Host` naming `localhost`, `127.0.0.1`, or `[::1]`, or a name listed in `TENIR_ALLOWED_HOSTS`; otherwise the server answers `400` (HTTP) or refuses the handshake (WebSocket) before any route. This is a defence against DNS rebinding, in addition to the token. It does not authenticate the client.
 - Docker bindings default to localhost. Production deployments must not expose the service directly to untrusted networks.
 - Legacy R5 "wired" mode can accept `ENFORCE` transitions; treat it with the same operator, oath, and network controls as the hardened surface.
 

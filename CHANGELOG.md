@@ -1,5 +1,35 @@
 # Changelog
 
+## [Unreleased] — Hardened R5 server: local operator cockpit
+
+Not a release: no version number, tag or publication. Every change below is in the hardened R5 server (`r5_hardened/IRON_OMEGA_R5`), its page, its tests and its CI job. The `tenir_governance` package, the 5.7.6 kernel and its guarantees are unchanged.
+
+### Scope
+
+- `ENFORCE` on this server is the R5 process flag (`app.state.mode`). Setting it calls neither `DualKernelGovernor`, the operation registry, the 5.7.x SDK nor native dispatch, and grants no admission, dispatch, budget or attestation authority on them.
+- The cockpit is a local tool on a loopback name. Its identity is one shared bearer token and one configured operator id, not a personal identity. It is not to be published or exposed to a network.
+- Nothing here is a qualification. The reg-conformance harness was not run on this code.
+
+### Behaviour change
+
+- **Policy profile.** `TENIR_POLICY_PROFILE` defaults to `default` and accepts only `default` or `canonical`, both `PolicyEngine.default()`. Any other name refuses to start, including `partner_a`, `partner_b`, `um6p_shadow_v4`, `ocp_sovereign` and `ocp_sovereign_pilot`. Those names used to call `PolicyEngine.um6p_shadow_v4()` or `PolicyEngine.ocp_sovereign_pilot()`, which this package does not define. Docker Compose already set `default`.
+- **Oath freshness.** `KeyCeremony.verify_oath` refuses an oath whose timestamp is missing, naive or unparseable, older than `TENIR_OATH_MAX_AGE_SECONDS` (default 300, at most 3600) or further ahead than `TENIR_OATH_FUTURE_SKEW_SECONDS` (default 30, at most 300). Both edges are included. A value out of range refuses to start. The nonce is stored only after the signature and the window both succeed.
+- **Host allowlist.** An HTTP request or WebSocket handshake whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` (any port), or a name in `TENIR_ALLOWED_HOSTS`, gets `400 Host not allowed` or a refused handshake before any route, `/health` included. So does a request without exactly one `Host`. A malformed `TENIR_ALLOWED_HOSTS` entry, a wildcard or a port refuses to start.
+- **WebSocket `/ws/vps`.** A browser handshake whose `Origin` is not loopback is refused, even with the token. The token is also accepted as the subprotocol `bearer.b64url.<base64url>`. A client that also offers `tenir.cockpit.v1` gets that name back instead of the token-bearing protocol; a client that offers only a `bearer.` protocol still gets it echoed.
+- **Non-ASCII credentials.** A non-ASCII bearer token, operator id or oath field is an ordinary mismatch: `401` or `403`, no longer a `500`.
+- `.env.example` leaves `TENIR_CORS_ORIGINS` empty: the page is same-origin.
+
+### Added
+
+- The cockpit page (`interface/TENIR_Interface_2cIronOmega_v1.html`) is served at `/` and `/cockpit` with a per-response nonce CSP (`connect-src 'self'`), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. It talks only to the origin that served it: the `api` and `ws` URL parameters are ignored and a typed base on another origin is refused. Ledger, WebSocket and error text is written as text. The token lives in page memory only. A line under the posture bar states the scope above.
+- Tests: `tests/test_operator_cockpit_smoke.py` and `tests/test_oath_freshness.py`, run by Gate 3, and `tests/test_operator_cockpit_browser.py`, run by the job `Operator cockpit browser (Playwright + Chromium)` on the exact pull-request head with a read-only token and pinned actions. That job fails if a case is skipped or fewer than four ran.
+
+### Upgrading
+
+- Unset `TENIR_POLICY_PROFILE` or set it to `default`.
+- A non-browser client that calls the API by a name other than loopback needs that name in `TENIR_ALLOWED_HOSTS`.
+- A client that submits oaths must do so within the window, with a clock in step with the server.
+
 ## [5.7.6] — 2026-11-20 — Single-host pilot line: the three 5.7.5 trust boundaries closed, #141 fixed
 
 Second release of the 5.7.5 single-host pilot line. 5.7.5 was merged on `main` (`42513bf`) and held there by its release decision: three of the limits its own "Scope, known limits and trust boundaries" states were judged blocking for a pilot (a proof of non-execution asserted by its caller, FLAG conditions declared but not enforced, no re-validation of the mandate before dispatch), and #141 held its qualification. No v5.7.5 tag and no PyPI publication were made; its entry below stays as the record of that unpublished candidate. 5.7.6 closes those four points on the same code line, with no other change of scope. FM-20 stays Open and multi-host stays disabled; remediation target 5.8.0, as announced in 5.7.0.

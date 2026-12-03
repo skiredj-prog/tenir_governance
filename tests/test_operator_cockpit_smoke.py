@@ -33,6 +33,8 @@ os.environ["LEDGER_PATH"] = str(Path(_LEDGER_DIR) / "ledger.jsonl")
 os.environ["NEO4J_PASSWORD"] = ""
 os.environ["OLLAMA_MODEL"] = "grammar"
 os.environ["TENIR_CORS_ORIGINS"] = ""
+# TestClient sends Host: testserver, also on WebSocket. Loopback is always allowed.
+os.environ["TENIR_ALLOWED_HOSTS"] = "testserver"
 
 _R5_ROOT = Path(__file__).resolve().parents[1] / "r5_hardened" / "IRON_OMEGA_R5"
 sys.path.insert(0, str(_R5_ROOT))
@@ -315,3 +317,121 @@ def test_websocket_does_not_accept_the_plain_protocol_without_a_token(client):
         ) as socket:
             socket.receive_json()
     assert refused.value.code == 1008
+
+
+# Host allowlist: a page on another name that resolves to 127.0.0.1 (DNS
+# rebinding) is refused before any route, even with the right token.
+_FOREIGN_HOSTS = [
+    "attacker.example",
+    "attacker.example:8000",
+    "127.0.0.1.attacker.example",
+    "localhost.attacker.example:8000",
+    "localhost.",
+    "evil@127.0.0.1",
+    "127.0.0.1:notaport",
+    "127.0.0.1:8000/path",
+    "*",
+]
+
+
+@pytest.mark.parametrize("host", _FOREIGN_HOSTS)
+@pytest.mark.parametrize("path", ["/", "/health", "/api/v1/state"])
+def test_foreign_host_is_refused_before_any_route(client, host, path):
+    response = client.get(path, headers={**_auth(), "Host": host})
+    assert response.status_code == 400
+    assert response.text == "Host not allowed"
+    assert "Content-Security-Policy" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "host", ["127.0.0.1:8000", "localhost", "LOCALHOST:8000", "[::1]:8000", "testserver"]
+)
+def test_loopback_and_configured_hosts_are_accepted(client, host):
+    response = client.get("/api/v1/state", headers={**_auth(), "Host": host})
+    assert response.status_code == 200
+
+
+def test_foreign_host_cannot_open_the_websocket_even_with_the_token(client):
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(
+            "/ws/vps",
+            subprotocols=[_ws_protocol(TOKEN)],
+            headers={"Host": "attacker.example:8000"},
+        ) as socket:
+            socket.receive_json()
+    assert refused.value.code == 1008
+    assert refused.value.reason == "Host not allowed"
+
+
+def test_a_configured_host_does_not_widen_the_websocket_origin_check(client):
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(
+            "/ws/vps", subprotocols=[_ws_protocol(TOKEN)], headers={"Origin": "http://testserver"}
+        ) as socket:
+            socket.receive_json()
+    assert refused.value.code == 1008
+    assert refused.value.reason == "Origin not allowed"
+
+
+async def _drive_host_check(headers, scope_type="http"):
+    reached = []
+
+    async def inner(scope, receive, send):
+        reached.append(scope["type"])
+
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    middleware = r5_server.HostAllowlistMiddleware(inner, r5_server._parse_allowed_hosts(""))
+    await middleware({"type": scope_type, "headers": headers}, receive, send)
+    return reached, sent
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [(b"host", b"127.0.0.1:8000"), (b"host", b"127.0.0.1:8000")],
+        [(b"host", b"127.0.0.1:8000"), (b"host", b"attacker.example")],
+        [(b"host", "l\u043ecalhost".encode("utf-8"))],
+        [(b"host", b"")],
+    ],
+    ids=["missing", "duplicate", "conflicting", "non-ascii", "empty"],
+)
+def test_host_check_refuses_missing_duplicate_or_non_ascii_host(headers):
+    import asyncio
+
+    reached, sent = asyncio.run(_drive_host_check(headers))
+    assert reached == []
+    assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 400
+    reached, sent = asyncio.run(_drive_host_check(headers, scope_type="websocket"))
+    assert reached == []
+    assert sent == [{"type": "websocket.close", "code": 1008, "reason": "Host not allowed"}]
+
+
+def test_host_check_passes_lifespan_and_an_allowed_host_through():
+    import asyncio
+
+    reached, sent = asyncio.run(_drive_host_check([(b"host", b"[::1]:8000")]))
+    assert reached == ["http"] and sent == []
+    reached, sent = asyncio.run(_drive_host_check([], scope_type="lifespan"))
+    assert reached == ["lifespan"] and sent == []
+
+
+def test_allowed_hosts_setting_adds_names_to_loopback():
+    allowed = r5_server._parse_allowed_hosts(" Tenir-Middleware , 10.0.0.5, [fd00::1] ")
+    assert allowed == r5_server._LOOPBACK_HOSTS | {"tenir-middleware", "10.0.0.5", "fd00::1"}
+    assert r5_server._parse_allowed_hosts("") == r5_server._LOOPBACK_HOSTS
+
+
+@pytest.mark.parametrize(
+    "raw", ["*", "*.example", "http://tenir", "tenir:8000", "tenir/x", "a..b", "-tenir", "fd00::1", "[::1"]
+)
+def test_allowed_hosts_setting_refuses_wildcards_ports_and_malformed_names(raw):
+    with pytest.raises(RuntimeError, match="TENIR_ALLOWED_HOSTS"):
+        r5_server._parse_allowed_hosts(raw)

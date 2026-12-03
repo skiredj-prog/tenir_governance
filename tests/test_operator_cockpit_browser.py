@@ -10,6 +10,7 @@ as text.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -41,6 +42,9 @@ TOKEN = "cockpit-browser-token-0123456789abcdef"
 OPERATOR = "operator-1"
 SECRET = "cockpit-browser-oath-secret-0123456789"
 XSS = "<script>window.__xss=1</script><img src=x onerror=\"window.__xss=2\">\"'><svg/onload=window.__xss=3>"
+# Chromium resolves this reserved name (RFC 2606) to 127.0.0.1, which is
+# what a DNS rebinding attack achieves with a public name.
+REBOUND_NAME = "rebind.test"
 REPO = Path(__file__).resolve().parents[1]
 R5_ROOT = REPO / "r5_hardened" / "IRON_OMEGA_R5"
 ARTIFACTS = Path(os.environ.get("COCKPIT_ARTIFACT_DIR", "/opt/cursor/artifacts"))
@@ -135,7 +139,12 @@ def cockpit_origin(tmp_path_factory):
 @pytest.fixture(scope="module")
 def browser():
     with sync_playwright() as playwright:
-        args = ["--no-sandbox", "--disable-gpu"]
+        args = [
+            "--no-sandbox",
+            "--disable-gpu",
+            f"--host-resolver-rules=MAP {REBOUND_NAME} 127.0.0.1",
+            "--no-proxy-server",
+        ]
         if CHROME:
             launched = playwright.chromium.launch(executable_path=CHROME, args=args)
         else:
@@ -404,3 +413,41 @@ def test_url_parameters_and_other_ports_never_receive_the_token(cockpit_origin, 
     finally:
         listener.close()
     assert listener.requests == []
+
+
+def test_a_name_rebound_to_loopback_gets_neither_the_page_nor_the_api(cockpit_origin, browser):
+    port = cockpit_origin.rsplit(":", 1)[1]
+    rebound = f"http://{REBOUND_NAME}:{port}"
+    protocol = "bearer.b64url." + base64.urlsafe_b64encode(TOKEN.encode()).decode().rstrip("=")
+    page = browser.new_page(viewport={"width": 1000, "height": 400})
+    response = page.goto(rebound + "/", wait_until="domcontentloaded")
+    assert response is not None and response.status == 400
+    assert page.locator("body").inner_text().strip() == "Host not allowed"
+    _shot(page, "ch10_rebound_host_refused.png")
+    # A script on that origin is same-origin with the server, and even with
+    # the token it reaches no route.
+    statuses = page.evaluate(
+        """async (token) => {
+            const out = [];
+            for (const path of ['/health', '/api/v1/state']) {
+                const r = await fetch(path, {headers: {Authorization: 'Bearer ' + token}});
+                out.push(r.status);
+            }
+            return out;
+        }""",
+        TOKEN,
+    )
+    assert statuses == [400, 400]
+    outcome = page.evaluate(
+        """([url, protocol]) => new Promise((resolve) => {
+            const ws = new WebSocket(url, [protocol]);
+            ws.onopen = () => { resolve('open'); ws.close(); };
+            ws.onclose = (event) => resolve('closed:' + event.code);
+        })""",
+        [f"ws://{REBOUND_NAME}:{port}/ws/vps", protocol],
+    )
+    assert outcome == "closed:1006"
+    # The loopback name in the same browser still gets the cockpit.
+    loopback = page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    assert loopback is not None and loopback.status == 200
+    page.close()

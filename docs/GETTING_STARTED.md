@@ -35,6 +35,8 @@ For your own sandbox, start with the `SyntheticHotel` class in [quickstart.py](.
 
 The operator cockpit, forensics console, and authority ceremony are one page, [interface/TENIR_Interface_2cIronOmega_v1.html](../interface/TENIR_Interface_2cIronOmega_v1.html). The hardened server serves that page and the API on the same origin. Do not open the file directly, and do not publish it. The page talks only to the origin that served it: the `api` and `ws` URL parameters are ignored, a typed API or WebSocket base on another origin is refused, and the page's `connect-src` is `'self'`. The WebSocket also refuses a browser handshake whose `Origin` is not `localhost`, `127.0.0.1`, or `::1`.
 
+The server answers only requests whose `Host` names `localhost`, `127.0.0.1`, or `[::1]` (any port). Anything else gets `400 Host not allowed` before any route, `/health` and the page included, and a WebSocket handshake is refused. This stops a page on another site whose name resolves to 127.0.0.1 (DNS rebinding) from reading the page or calling the API through the browser, even if it guessed the token. A request with no `Host`, or with more than one, is refused too. To let a non-browser client reach the API by another name, for example a container calling it by service name, list that name in `TENIR_ALLOWED_HOSTS` (comma-separated, no scheme, port or wildcard; IPv6 in brackets). A malformed entry refuses to start. The list does not widen the WebSocket `Origin` check, and the page itself still runs only on a loopback name.
+
 From the repository root, with Python 3.10 or later:
 
 ```sh
@@ -71,7 +73,7 @@ Run the server with the command above. Use a fresh ledger. Expected results belo
 9. Request a new oath, set the target to `SHADOW_CRITICAL`, Submit. The green box names `SHADOW_CRITICAL`. Request another oath, set the target to `ENFORCE`, Submit. The green box names `ENFORCE` and says this R5 mode does not grant authority on the 5.7.x governance kernel. Cockpit Adjudicate still returns a verdict, now under `ENFORCE`.
 10. In the browser console, `buildRuntimeObject` is the normal path. A hand-built `fetch` of `/api/v1/adjudicate` with `{ "raw_input": "query the research project status" }` while the mode is `ENFORCE` returns `422` and names `runtime_object`. The page itself always sends a schema 1.2 object, so its Adjudicate button does not take that path.
 
-Browser coverage of the same steps, including a ledger and WebSocket payload that contains `<script>` and `<img onerror>`, is `tests/test_operator_cockpit_browser.py`. Locally it uses system Chrome when that binary exists, and skips when it does not. The pull-request job `Operator cockpit browser (Playwright + Chromium)` checks out the exact PR head, installs Playwright Chromium, sets `TENIR_REQUIRE_BROWSER=1`, and fails if either case is skipped. The API smoke test does not need a browser:
+Browser coverage of the same steps, including a ledger and WebSocket payload that contains `<script>` and `<img onerror>`, is `tests/test_operator_cockpit_browser.py`. Locally it uses system Chrome when that binary exists, and skips when it does not. The pull-request job `Operator cockpit browser (Playwright + Chromium)` checks out the exact PR head, installs Playwright Chromium, sets `TENIR_REQUIRE_BROWSER=1`, and fails if any case is skipped or if fewer than four cases ran. One case maps `rebind.test` to 127.0.0.1 inside Chromium and checks that this name gets `400` for the page, `/health`, and the API, and no WebSocket. The API smoke test does not need a browser:
 
 ```sh
 python -m pytest tests/test_operator_cockpit_smoke.py tests/test_operator_cockpit_browser.py -q
@@ -94,4 +96,4 @@ Check the wiring without a browser:
 python -m pytest tests/test_operator_cockpit_smoke.py -q
 ```
 
-The smoke test covers `/health`, a 401 on `/api/v1/state` without a bearer token, a 200 on that route with the token, and the cockpit HTML being served by the API. It also exercises shadow adjudication, the ledger, the oath, and the `ENFORCE` `raw_input` rejection. It needs the `r5` extra installed above. The kernel suite does not.
+The smoke test covers `/health`, a 401 on `/api/v1/state` without a bearer token, a 200 on that route with the token, and the cockpit HTML being served by the API. It also exercises shadow adjudication, the ledger, the oath, the `ENFORCE` `raw_input` rejection, and the `Host` allowlist. It sets `TENIR_ALLOWED_HOSTS=testserver` because the test client sends that name. It needs the `r5` extra installed above. The kernel suite does not.

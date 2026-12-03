@@ -59,7 +59,7 @@ jobs:
               f"browser tests={tests} skipped={skipped} "
               f"failures={failures} errors={errors}"
           )
-          if tests < 2 or skipped or failures or errors:
+          if tests < 4 or skipped or failures or errors:
               raise SystemExit(
                   "browser suite must execute both cases with zero skips"
               )

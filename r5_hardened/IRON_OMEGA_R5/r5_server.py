@@ -23,14 +23,17 @@ Environment variables:
   LEDGER_PATH        ledger/tenir_ledger.jsonl
   OATH_SECRET        <production secret>
   PEER_NODES         https://node2:8443,https://node3:8443 (comma-separated; valid TLS certificates required)
+  TENIR_ALLOWED_HOSTS  extra host names accepted in Host (comma-separated, no port; loopback is always accepted)
 """
 
 import os
+import re
 import json
 import logging
 import base64
 import hashlib
 import hmac
+import ipaddress
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -42,7 +45,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, WebSocket, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from tenir_kernel import KernelPolicy, TenirKernel
 from tenir_kernel.schema import validate_runtime_object
@@ -190,6 +193,95 @@ async def lifespan(app: FastAPI):
     logger.info("[R5] Shutdown complete")
 
 
+# ─── HOST ALLOWLIST ───────────────────────────────────────────────────────────
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_HOST_FORBIDDEN_CHARACTERS = frozenset("@/\\?#*% \t\r\n")
+_HOST_NAME = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*")
+
+
+def _split_authority(value: str) -> tuple[Optional[str], Optional[int]]:
+    """Return the lower-case hostname and the port of ``host[:port]``.
+
+    A value a browser would not send as Host (userinfo, a path, a wildcard,
+    whitespace, a port that is not a number) gives ``(None, None)``.
+    """
+    if not value or any(ch in _HOST_FORBIDDEN_CHARACTERS for ch in value):
+        return None, None
+    try:
+        parts = urlsplit("//" + value)
+        port = parts.port
+    except ValueError:
+        return None, None
+    return parts.hostname or None, port
+
+
+def _parse_allowed_hosts(raw: str) -> frozenset[str]:
+    """Loopback names plus the comma-separated names of ``TENIR_ALLOWED_HOSTS``.
+
+    Each entry is a host name or an IP address, without scheme, port, path
+    or wildcard. A malformed entry stops the process instead of widening
+    the list.
+    """
+    names = set(_LOOPBACK_HOSTS)
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, port = _split_authority(item)
+        valid = name is not None and port is None and ":" not in item.replace(f"[{name}]", "")
+        if valid:
+            try:
+                ipaddress.ip_address(name)
+            except ValueError:
+                valid = _HOST_NAME.fullmatch(name) is not None
+        if not valid:
+            raise RuntimeError(
+                "TENIR_ALLOWED_HOSTS takes host names or IP addresses separated by commas, "
+                f"without scheme, port, path or wildcard. Received {item!r}."
+            )
+        names.add(name)
+    return frozenset(names)
+
+
+class HostAllowlistMiddleware:
+    """Refuse HTTP requests and WebSocket handshakes whose Host is not allowed.
+
+    A page on another site that rebinds its own name to 127.0.0.1 talks to
+    this process as if it were same-origin, but its requests still carry
+    that name in Host. The bearer token stays the access control; this check
+    keeps such a page from reaching any route, including the cockpit page
+    and /health. A request without exactly one Host header is refused.
+    """
+
+    def __init__(self, app, allowed_hosts: frozenset[str]) -> None:
+        self.app = app
+        self.allowed_hosts = allowed_hosts
+
+    def _allowed(self, scope) -> bool:
+        values = [value for key, value in scope.get("headers") or () if key.lower() == b"host"]
+        if len(values) != 1:
+            return False
+        try:
+            text = values[0].decode("ascii")
+        except UnicodeDecodeError:
+            return False
+        name, _ = _split_authority(text.strip())
+        return name is not None and name in self.allowed_hosts
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket") or self._allowed(scope):
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008, "reason": "Host not allowed"})
+            return
+        response = PlainTextResponse(
+            "Host not allowed", status_code=400, headers={"Cache-Control": "no-store"}
+        )
+        await response(scope, receive, send)
+
+
 # ─── APP ──────────────────────────────────────────────────────────────────────
 
 app = FastAPI(
@@ -209,6 +301,9 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
 )
+# Added last, so it runs first: a refused Host never reaches CORS or a route.
+_ALLOWED_HOSTS = _parse_allowed_hosts(os.getenv("TENIR_ALLOWED_HOSTS", ""))
+app.add_middleware(HostAllowlistMiddleware, allowed_hosts=_ALLOWED_HOSTS)
 
 
 def _secret_equals(supplied: str, expected: str) -> bool:
@@ -314,14 +409,13 @@ def _decode_b64url_token(raw: str) -> str:
 # ``bearer.<token>`` still get their protocol echoed, as RFC 6455 requires.
 WS_SELECTED_PROTOCOL = "tenir.cockpit.v1"
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-
 def _websocket_origin_allowed(ws: WebSocket) -> bool:
     """Refuse a browser handshake that comes from a non-loopback page.
 
     Non-browser clients send no Origin and are judged on the token alone.
-    An opaque ``null`` origin has no host and is refused.
+    An opaque ``null`` origin has no host and is refused. Names added with
+    ``TENIR_ALLOWED_HOSTS`` do not widen this: the cockpit page itself runs
+    only on a loopback name.
     """
     origin = ws.headers.get("origin")
     if origin is None:
