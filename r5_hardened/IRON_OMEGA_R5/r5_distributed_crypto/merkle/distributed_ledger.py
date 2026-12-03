@@ -923,6 +923,9 @@ class KeyCeremony:
     # absorbs a fast signer clock. Both edges are inclusive.
     DEFAULT_MAX_AGE_SECONDS = 300.0
     DEFAULT_FUTURE_SKEW_SECONDS = 30.0
+    # Ceilings. A larger value would quietly turn the window off.
+    CEILING_MAX_AGE_SECONDS = 3600.0
+    CEILING_FUTURE_SKEW_SECONDS = 300.0
 
     def __init__(
         self,
@@ -946,10 +949,12 @@ class KeyCeremony:
             if future_skew_seconds is None:
                 future_skew_seconds = env_skew
         self.max_age_seconds = _require_oath_limit(
-            "max_age_seconds", max_age_seconds, minimum=0.0, allow_zero=False
+            "max_age_seconds", max_age_seconds, minimum=0.0, allow_zero=False,
+            maximum=self.CEILING_MAX_AGE_SECONDS,
         )
         self.future_skew_seconds = _require_oath_limit(
-            "future_skew_seconds", future_skew_seconds, minimum=0.0, allow_zero=True
+            "future_skew_seconds", future_skew_seconds, minimum=0.0, allow_zero=True,
+            maximum=self.CEILING_FUTURE_SKEW_SECONDS,
         )
         self._secret = deploy_secret.encode("utf-8")
         self._used_nonces = used_nonces or set()
@@ -1011,12 +1016,17 @@ class KeyCeremony:
 
         signed_at = _parse_oath_timestamp(timestamp)
         payload = f"{oath_text}|{epoch_id}|{operator_id}|{nonce}|{timestamp}"
+        # surrogatepass and a byte comparison: client text that is not valid
+        # UTF-8 or not ASCII makes the check fail, never raise (500).
+        # Valid text encodes exactly as in sign_oath.
         expected = hmac.new(
             self._epoch_key(epoch_id),
-            payload.encode("utf-8"),
+            payload.encode("utf-8", "surrogatepass"),
             hashlib.sha256,
         ).hexdigest()
-        if not hmac.compare_digest(signature, expected):
+        if not hmac.compare_digest(
+            str(signature).encode("utf-8", "surrogatepass"), expected.encode("ascii")
+        ):
             return False
         if signed_at is None or not self._timestamp_is_fresh(signed_at):
             logger.warning("[R5-Crypto] Oath timestamp is missing, malformed, or outside the freshness window.")
@@ -1080,12 +1090,20 @@ def _parse_oath_timestamp(timestamp: object) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
-def _require_oath_limit(name: str, value: object, minimum: float, allow_zero: bool) -> float:
+def _require_oath_limit(
+    name: str,
+    value: object,
+    minimum: float,
+    allow_zero: bool,
+    maximum: Optional[float] = None,
+) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a real number")
     number = float(value)
     if not math.isfinite(number):
         raise ValueError(f"{name} must be finite")
+    if maximum is not None and number > maximum:
+        raise ValueError(f"{name} must be <= {maximum}")
     if allow_zero:
         if number < minimum:
             raise ValueError(f"{name} must be >= {minimum}")
@@ -1100,27 +1118,37 @@ def parse_oath_freshness_limits(
 ) -> Tuple[float, float]:
     """Read oath freshness limits. Blank means the safe default.
 
-    TENIR_OATH_MAX_AGE_SECONDS defaults to 300.
-    TENIR_OATH_FUTURE_SKEW_SECONDS defaults to 30.
-    A non-numeric, non-finite, non-positive max age, or a negative skew,
-    raises ValueError so the process refuses to start.
+    TENIR_OATH_MAX_AGE_SECONDS defaults to 300, at most 3600.
+    TENIR_OATH_FUTURE_SKEW_SECONDS defaults to 30, at most 300.
+    A non-numeric, non-finite, non-positive max age, a negative skew, or a
+    value above its ceiling raises ValueError so the process refuses to start.
     """
     if max_age_raw is None:
         max_age_raw = os.getenv("TENIR_OATH_MAX_AGE_SECONDS")
     if future_skew_raw is None:
         future_skew_raw = os.getenv("TENIR_OATH_FUTURE_SKEW_SECONDS")
 
-    def _pick(raw: Optional[str], default: float, name: str, allow_zero: bool) -> float:
+    def _pick(
+        raw: Optional[str], default: float, name: str, allow_zero: bool, maximum: float
+    ) -> float:
         if raw is None or not str(raw).strip():
             return default
         try:
-            return _require_oath_limit(name, float(str(raw).strip()), 0.0, allow_zero)
+            return _require_oath_limit(
+                name, float(str(raw).strip()), 0.0, allow_zero, maximum=maximum
+            )
         except ValueError as exc:
             raise ValueError(f"{name} is not a safe oath freshness limit: {raw!r}") from exc
 
     return (
-        _pick(max_age_raw, KeyCeremony.DEFAULT_MAX_AGE_SECONDS, "TENIR_OATH_MAX_AGE_SECONDS", False),
-        _pick(future_skew_raw, KeyCeremony.DEFAULT_FUTURE_SKEW_SECONDS, "TENIR_OATH_FUTURE_SKEW_SECONDS", True),
+        _pick(
+            max_age_raw, KeyCeremony.DEFAULT_MAX_AGE_SECONDS, "TENIR_OATH_MAX_AGE_SECONDS", False,
+            KeyCeremony.CEILING_MAX_AGE_SECONDS,
+        ),
+        _pick(
+            future_skew_raw, KeyCeremony.DEFAULT_FUTURE_SKEW_SECONDS, "TENIR_OATH_FUTURE_SKEW_SECONDS", True,
+            KeyCeremony.CEILING_FUTURE_SKEW_SECONDS,
+        ),
     )
 
 

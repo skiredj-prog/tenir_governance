@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional, List
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, WebSocket, HTTPException, Depends, Header
@@ -210,18 +211,32 @@ app.add_middleware(
 )
 
 
+def _secret_equals(supplied: str, expected: str) -> bool:
+    """Constant-time comparison that accepts any text.
+
+    ``hmac.compare_digest`` raises TypeError on a str with non-ASCII
+    characters, which surfaced as a 500. Comparing UTF-8 bytes keeps the
+    constant-time property and turns such input into an ordinary mismatch.
+    ``surrogatepass`` covers a lone surrogate sent through JSON.
+    """
+    return hmac.compare_digest(
+        supplied.encode("utf-8", "surrogatepass"),
+        expected.encode("utf-8", "surrogatepass"),
+    )
+
+
 async def require_api_token(authorization: Optional[str] = Header(default=None)) -> None:
     expected = getattr(app.state, "api_token", "") or os.getenv("TENIR_API_TOKEN", "")
     scheme, _, supplied = (authorization or "").partition(" ")
     if len(expected) < 32:
         raise HTTPException(status_code=503, detail="TENIR API token is not configured")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, expected):
+    if scheme.lower() != "bearer" or not _secret_equals(supplied, expected):
         raise HTTPException(status_code=401, detail="Bearer token required")
 
 
 async def require_operator(operator_id: str) -> None:
     configured = getattr(app.state, "operator_id", "") or os.getenv("TENIR_OPERATOR_ID", "")
-    if not configured or not hmac.compare_digest(operator_id, configured):
+    if not configured or not _secret_equals(operator_id, configured):
         raise HTTPException(status_code=403, detail="Operator identity is not authorized")
 
 
@@ -238,7 +253,8 @@ def _cockpit_file() -> HTMLResponse:
     The page is one HTML file with a static stylesheet and script. The nonce
     allows those two blocks and nothing else: no unsafe-eval, no extra inline
     script. Style attributes already written in the file stay allowed;
-    connect-src is this origin plus loopback HTTP/WS only.
+    connect-src is this origin only, so a link or a typed base cannot send
+    the bearer token to another local port.
     """
     if not _COCKPIT_PATH.is_file():
         raise HTTPException(status_code=404, detail="Operator cockpit HTML is not installed")
@@ -253,10 +269,7 @@ def _cockpit_file() -> HTMLResponse:
         f"style-src 'nonce-{nonce}'; "
         "style-src-attr 'unsafe-inline'; "
         "img-src data:; "
-        "connect-src 'self' "
-        "http://127.0.0.1:* http://localhost:* http://[::1]:* "
-        "ws://127.0.0.1:* ws://localhost:* ws://[::1]:* "
-        "wss://127.0.0.1:* wss://localhost:* wss://[::1]:*; "
+        "connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
     )
     return HTMLResponse(
@@ -296,15 +309,39 @@ def _decode_b64url_token(raw: str) -> str:
         return ""
 
 
+# A client that also offers this name gets it back in the 101 response,
+# instead of the token-bearing protocol. Older clients that offer only
+# ``bearer.<token>`` still get their protocol echoed, as RFC 6455 requires.
+WS_SELECTED_PROTOCOL = "tenir.cockpit.v1"
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _websocket_origin_allowed(ws: WebSocket) -> bool:
+    """Refuse a browser handshake that comes from a non-loopback page.
+
+    Non-browser clients send no Origin and are judged on the token alone.
+    An opaque ``null`` origin has no host and is refused.
+    """
+    origin = ws.headers.get("origin")
+    if origin is None:
+        return True
+    try:
+        host = urlsplit(origin.strip()).hostname
+    except ValueError:
+        return False
+    return host in _LOOPBACK_HOSTS
+
+
 def _websocket_credentials(ws: WebSocket) -> tuple[str, Optional[str]]:
-    """Return the supplied bearer secret and the subprotocol to echo, if any."""
+    """Return the supplied bearer secret and the subprotocol to select, if any."""
     scheme, _, header_token = (ws.headers.get("authorization") or "").partition(" ")
     if scheme.lower() == "bearer" and header_token:
         return header_token, None
+    offered = [p.strip() for p in (ws.headers.get("sec-websocket-protocol") or "").split(",")]
     supplied = ""
     selected: Optional[str] = None
-    for protocol in (ws.headers.get("sec-websocket-protocol") or "").split(","):
-        protocol = protocol.strip()
+    for protocol in offered:
         if protocol.startswith("bearer.b64url."):
             supplied = _decode_b64url_token(protocol[len("bearer.b64url."):])
             selected = protocol
@@ -313,6 +350,8 @@ def _websocket_credentials(ws: WebSocket) -> tuple[str, Optional[str]]:
             supplied = protocol[len("bearer."):]
             selected = protocol
             break
+    if selected is not None and WS_SELECTED_PROTOCOL in offered:
+        selected = WS_SELECTED_PROTOCOL
     return supplied, selected
 
 
@@ -827,9 +866,12 @@ async def vps_websocket(ws: WebSocket):
     Browsers authenticate with the ``bearer.b64url.<token>`` subprotocol
     because they cannot set an Authorization header on WebSocket.
     """
+    if not _websocket_origin_allowed(ws):
+        await ws.close(code=1008, reason="Origin not allowed")
+        return
     expected = getattr(app.state, "api_token", "") or os.getenv("TENIR_API_TOKEN", "")
     supplied, selected = _websocket_credentials(ws)
-    if len(expected) < 32 or not supplied or not hmac.compare_digest(supplied, expected):
+    if len(expected) < 32 or not supplied or not _secret_equals(supplied, expected):
         await ws.close(code=1008, reason="Bearer token required")
         return
     hub = get_hub()

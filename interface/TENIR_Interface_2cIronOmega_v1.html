@@ -140,6 +140,7 @@ body {
 .pbar-stat b { font-family:var(--mono); color:var(--txt); }
 .pbar-sp { flex:1; }
 .pbar-hash { font:10px var(--mono); color:var(--dim); }
+.pbar-scope { margin:-6px 0 12px; font-size:11px; line-height:1.5; color:var(--muted); }
 
 /* ── BADGES ─────────────────────────────────────────────── */
 .badge {
@@ -433,10 +434,10 @@ select.inp {
 
 <div class="conn-bar" id="connBar">
   <label>API
-    <input class="tok-inp" id="apiBase" placeholder="same origin" style="width:230px;text-transform:none" spellcheck="false" autocomplete="off">
+    <input class="tok-inp" id="apiBase" placeholder="this page's origin" style="width:230px;text-transform:none" spellcheck="false" autocomplete="off">
   </label>
   <label>WS
-    <input class="tok-inp" id="wsBase" placeholder="derived from API" style="width:230px;text-transform:none" spellcheck="false" autocomplete="off">
+    <input class="tok-inp" id="wsBase" placeholder="this page's origin" style="width:230px;text-transform:none" spellcheck="false" autocomplete="off">
   </label>
   <label>Operator
     <input class="tok-inp" id="opSession" placeholder="TENIR_OPERATOR_ID" style="width:160px;text-transform:none" spellcheck="false" autocomplete="off">
@@ -467,6 +468,7 @@ select.inp {
     <span class="pbar-sp"></span>
     <span class="pbar-hash" id="pbHash">—</span>
   </div>
+  <p class="pbar-scope" id="pbScope">Local view of this R5 process. MODE, including ENFORCE, and MEMBRANE grant no authority on the 5.7.x governance kernel, its operation registry or native dispatch. POSTURE is computed by this page from the default thresholds (0.42, 0.75, 0.90), not read from the loaded policy. Nothing here is a qualification.</p>
 
   <!-- cockpit grid -->
   <div class="cgrid">
@@ -700,6 +702,8 @@ const STORE = {
   op: 'tenir.cockpit.operatorId'
 };
 const LEGACY_TOKEN_KEY = 'tenir.cockpit.token';
+// Set at load when the URL carries api or ws; shown until the session connects.
+let urlNotice = '';
 
 // ── STATE ──────────────────────────────────────────────────
 const st = {
@@ -738,6 +742,13 @@ function parseBase(raw, kind) {
   }
   if (!isLoopbackHost(url.hostname)) {
     throw new Error(kind + ' base must be localhost or 127.0.0.1.');
+  }
+  // The token goes only to the server that served this page. Another
+  // loopback port can belong to any local process.
+  const pageScheme = location.protocol === 'https:' ? 'https:' : 'http:';
+  const expected = kind === 'WS' ? (pageScheme === 'https:' ? 'wss:' : 'ws:') : pageScheme;
+  if (url.protocol !== expected || url.host !== location.host) {
+    throw new Error(kind + ' base must be this page\'s own origin (' + location.host + ').');
   }
   return url.origin;
 }
@@ -786,6 +797,9 @@ function hdrs() {
     'Authorization': 'Bearer ' + jwt()
   };
 }
+
+// The server selects this name, so the token-bearing protocol is never echoed back.
+const WS_SELECTED_PROTOCOL = 'tenir.cockpit.v1';
 
 function wsProtocol(token) {
   const bytes = new TextEncoder().encode(token);
@@ -1155,7 +1169,7 @@ function connectWS() {
   }
   dot.className = 'ws-dot';
   lbl.textContent = 'Connecting…';
-  try { st.ws = new WebSocket(url, [wsProtocol(jwt())]); }
+  try { st.ws = new WebSocket(url, [WS_SELECTED_PROTOCOL, wsProtocol(jwt())]); }
   catch (e) { schedRetry(); return; }
 
   st.ws.onopen = () => {
@@ -1192,7 +1206,7 @@ async function poll() {
   const hint = document.getElementById('connHint');
   const blocked = sessionError();
   if (blocked) {
-    hint.textContent = blocked;
+    hint.textContent = urlNotice ? urlNotice + ' ' + blocked : blocked;
     return;
   }
   try {
@@ -1553,12 +1567,16 @@ function rememberSession() {
 function loadSession() {
   purgeStoredToken();
   const query = new URLSearchParams(location.search);
-  document.getElementById('apiBase').value = query.get('api') || storageGet(STORE.api);
-  document.getElementById('wsBase').value = query.get('ws') || storageGet(STORE.ws);
+  // api and ws in the URL are ignored: a link must not choose where the token goes.
+  document.getElementById('apiBase').value = storageGet(STORE.api);
+  document.getElementById('wsBase').value = storageGet(STORE.ws);
   document.getElementById('opSession').value = storageGet(STORE.op);
   document.getElementById('jwtInp').value = '';
   if (query.has('token') || query.has('api_token')) {
     document.getElementById('connHint').textContent = 'Do not put the API token in the URL. Paste it into the Bearer field.';
+  } else if (query.has('api') || query.has('ws')) {
+    urlNotice = 'The api and ws URL parameters are ignored. This cockpit talks only to the server that served the page.';
+    document.getElementById('connHint').textContent = urlNotice;
   }
   syncOperatorFields();
 }

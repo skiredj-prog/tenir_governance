@@ -155,7 +155,10 @@ def test_zulu_suffix_is_accepted_as_utc():
 
 @pytest.mark.parametrize(
     "max_age, skew",
-    [("0", "30"), ("-5", "30"), ("nan", "30"), ("inf", "30"), ("300", "-1"), ("300", "nan")],
+    [
+        ("0", "30"), ("-5", "30"), ("nan", "30"), ("inf", "30"), ("300", "-1"), ("300", "nan"),
+        ("3600.001", "30"), ("1e12", "30"), ("300", "300.001"),
+    ],
 )
 def test_unsafe_limits_are_rejected(max_age, skew):
     with pytest.raises(ValueError):
@@ -175,3 +178,33 @@ def test_environment_limits_are_applied(monkeypatch):
     other = KeyCeremony(SECRET, now=lambda: NOW)
     assert _verify(other, _signed(other, NOW - timedelta(seconds=121), nonce="too-old")) is False
     assert os.environ["TENIR_OATH_MAX_AGE_SECONDS"] == "120"
+
+
+def test_ceilings_are_inclusive_and_enforced_on_the_constructor():
+    assert parse_oath_freshness_limits("3600", "300") == (3600.0, 300.0)
+    assert KeyCeremony(SECRET, max_age_seconds=3600, future_skew_seconds=300, now=lambda: NOW)
+    with pytest.raises(ValueError):
+        KeyCeremony(SECRET, max_age_seconds=3601, future_skew_seconds=30, now=lambda: NOW)
+    with pytest.raises(ValueError):
+        KeyCeremony(SECRET, max_age_seconds=300, future_skew_seconds=301, now=lambda: NOW)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("signature", "sign\u00e9"), ("signature", "\ud800"), ("oath_text", "\ud800"), ("nonce", "n\u00e9")],
+)
+def test_non_ascii_or_surrogate_fields_fail_verification_without_raising(field, value):
+    ceremony = _ceremony()
+    signed = _signed(ceremony, NOW - timedelta(seconds=1), nonce="non-ascii-" + field)
+    if field == "oath_text":
+        assert ceremony.verify_oath(
+            oath_text=value,
+            signature=signed["signature"],
+            epoch_id=0,
+            operator_id=OPERATOR,
+            nonce=signed["nonce"],
+            timestamp=signed["timestamp"],
+        ) is False
+        return
+    signed[field] = value
+    assert _verify(ceremony, signed) is False

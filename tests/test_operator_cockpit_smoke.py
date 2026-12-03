@@ -114,8 +114,9 @@ def test_cockpit_page_is_served_from_the_api_origin(client):
     policy = response.headers["content-security-policy"]
     assert "script-src 'nonce-" in policy
     assert "unsafe-eval" not in policy
-    assert "connect-src 'self'" in policy
-    assert "http://127.0.0.1:*" in policy
+    assert "connect-src 'self';" in policy
+    for other_port in ("127.0.0.1:*", "localhost:*", "[::1]:*"):
+        assert other_port not in policy
     nonce = policy.split("nonce-", 1)[1].split("'", 1)[0]
     assert f'nonce="{nonce}"' in page
     remembered = page.split("function rememberSession()", 1)[1].split("function loadSession()", 1)[0]
@@ -220,3 +221,97 @@ def test_websocket_requires_the_bearer_subprotocol(client):
     with client.websocket_connect("/ws/vps", subprotocols=[_ws_protocol(TOKEN)]) as socket:
         frame = socket.receive_json()
     assert frame["type"] == "CONNECTED"
+
+
+# --- Review fixes (CH-10, 2/12/2026): non-ASCII credentials, WebSocket Origin
+# and subprotocol selection. None of these cases may answer 500.
+
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
+
+
+def test_non_ascii_bearer_is_401_not_500(client):
+    response = client.get(
+        "/api/v1/state",
+        headers={"Authorization": b"Bearer \xe9" + b"x" * 40},
+    )
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("operator_id", ["op\u00e9rateur", "\ud800"])
+def test_non_ascii_operator_is_403_not_500(client, operator_id):
+    body = json.dumps({"operator_id": operator_id})
+    response = client.post(
+        "/api/v1/oath/sign",
+        headers={**_auth(), "Content-Type": "application/json"},
+        content=body.encode("utf-8"),
+    )
+    assert response.status_code == 403, response.text
+
+
+def test_transition_with_non_ascii_oath_fields_is_403_not_500(client):
+    current = client.get("/api/v1/state", headers=_auth()).json()["mode"]
+    target = "SHADOW_OFF" if current != "SHADOW_OFF" else "SHADOW_PASSIVE"
+    response = client.post(
+        "/api/v1/transition",
+        headers={**_auth(), "Content-Type": "application/json"},
+        content=json.dumps(
+            {
+                "operator_id": OPERATOR,
+                "target_mode": target,
+                "oath_text": "\ud800",
+                "oath_signature": "sign\u00e9\ud800",
+                "nonce": "nonce-\u00e9",
+                "timestamp": "2026-11-25T00:00:00Z",
+            }
+        ).encode("utf-8"),
+    )
+    assert response.status_code == 403, response.text
+    assert client.get("/api/v1/state", headers=_auth()).json()["mode"] == current
+
+
+def test_websocket_non_ascii_token_is_refused_not_500(client):
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect("/ws/vps", subprotocols=[_ws_protocol("\u00e9" * 40)]) as socket:
+            socket.receive_json()
+    assert refused.value.code == 1008
+
+
+@pytest.mark.parametrize("origin", ["http://evil.example", "null", "https://127.0.0.1.evil.example"])
+def test_websocket_refuses_a_non_loopback_origin_even_with_the_token(client, origin):
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(
+            "/ws/vps", subprotocols=[_ws_protocol(TOKEN)], headers={"Origin": origin}
+        ) as socket:
+            socket.receive_json()
+    assert refused.value.code == 1008
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:8000", "http://localhost:9", "http://[::1]:8000"])
+def test_websocket_accepts_a_loopback_origin(client, origin):
+    with client.websocket_connect(
+        "/ws/vps", subprotocols=[_ws_protocol(TOKEN)], headers={"Origin": origin}
+    ) as socket:
+        assert socket.receive_json()["type"] == "CONNECTED"
+
+
+def test_websocket_selects_the_plain_protocol_so_the_token_is_not_echoed(client):
+    with client.websocket_connect(
+        "/ws/vps", subprotocols=[r5_server.WS_SELECTED_PROTOCOL, _ws_protocol(TOKEN)]
+    ) as socket:
+        assert socket.accepted_subprotocol == r5_server.WS_SELECTED_PROTOCOL
+        assert socket.receive_json()["type"] == "CONNECTED"
+
+
+def test_websocket_still_echoes_a_lone_bearer_protocol_for_older_clients(client):
+    protocol = _ws_protocol(TOKEN)
+    with client.websocket_connect("/ws/vps", subprotocols=[protocol]) as socket:
+        assert socket.accepted_subprotocol == protocol
+
+
+def test_websocket_does_not_accept_the_plain_protocol_without_a_token(client):
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(
+            "/ws/vps", subprotocols=[r5_server.WS_SELECTED_PROTOCOL]
+        ) as socket:
+            socket.receive_json()
+    assert refused.value.code == 1008

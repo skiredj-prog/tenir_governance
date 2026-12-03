@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -315,3 +316,91 @@ def test_untrusted_ledger_ws_and_error_stay_text(cockpit_origin, browser):
     page.wait_for_function("() => document.getElementById('adjDetail').innerText.includes('<script>')")
     _assert_inert(page, "#adjDetail")
     page.close()
+
+
+class _LoopbackListener:
+    """A local process on another loopback port, as an attacker would run it.
+
+    It records every request and answers CORS preflights permissively, so a
+    leak through fetch() would complete. It must receive nothing.
+    """
+
+    def __init__(self) -> None:
+        self.port = _free_port()
+        self.requests: list[str] = []
+        self._server = socket.socket()
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server.bind(("127.0.0.1", self.port))
+        self._server.listen(16)
+        self._server.settimeout(0.2)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._server.accept()
+            except OSError:
+                continue
+            with conn:
+                try:
+                    conn.settimeout(1)
+                    data = conn.recv(65536).decode("latin-1")
+                except OSError:
+                    data = ""
+                self.requests.append(data)
+                try:
+                    conn.sendall(
+                        b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n"
+                        b"Access-Control-Allow-Headers: Authorization, Content-Type\r\n"
+                        b"Access-Control-Allow-Methods: GET, POST\r\nContent-Length: 0\r\n\r\n"
+                    )
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2)
+        self._server.close()
+
+
+def test_url_parameters_and_other_ports_never_receive_the_token(cockpit_origin, browser):
+    listener = _LoopbackListener()
+    elsewhere = f"127.0.0.1:{listener.port}"
+    try:
+        page = browser.new_page(viewport={"width": 1440, "height": 1100})
+        page.goto(
+            cockpit_origin + f"/?api=http://{elsewhere}&ws=ws://{elsewhere}",
+            wait_until="domcontentloaded",
+        )
+        assert page.locator("#apiBase").input_value() == ""
+        assert page.locator("#wsBase").input_value() == ""
+        assert "ignored" in page.locator("#connHint").inner_text()
+        scope = page.locator("#pbScope").inner_text()
+        assert "no authority" in scope and "ENFORCE" in scope
+
+        page.fill("#jwtInp", TOKEN)
+        page.fill("#opSession", OPERATOR)
+        page.click("#btnApplyConn")
+        page.wait_for_function(
+            "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+        )
+        # The live stream reaches the page's own origin under connect-src 'self'.
+        page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+        assert page.locator("#wsLbl").inner_text() == cockpit_origin.split("://", 1)[1] + "/ws/vps"
+
+        for field, value in (("#apiBase", f"http://{elsewhere}"), ("#wsBase", f"ws://{elsewhere}")):
+            page.fill("#apiBase", "")
+            page.fill("#wsBase", "")
+            page.fill(field, value)
+            page.click("#btnApplyConn")
+            page.wait_for_function(
+                "() => document.getElementById('connHint').textContent.includes('own origin')"
+            )
+        page.wait_for_timeout(1500)
+        _shot(page, "ch10_other_port_refused.png")
+        page.close()
+    finally:
+        listener.close()
+    assert listener.requests == []
