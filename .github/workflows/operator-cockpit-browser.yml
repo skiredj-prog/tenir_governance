@@ -55,13 +55,15 @@ jobs:
           skipped = int(suite.attrib.get("skipped", "0"))
           failures = int(suite.attrib.get("failures", "0"))
           errors = int(suite.attrib.get("errors", "0"))
+          props = {p.attrib["name"]: p.attrib["value"] for p in suite.iter("property")}
           print(
               f"browser tests={tests} skipped={skipped} "
-              f"failures={failures} errors={errors}"
+              f"failures={failures} errors={errors} "
+              f"browser={props.get('browser_under_test', 'unknown')}"
           )
-          if tests < 4 or skipped or failures or errors:
+          if tests < 7 or skipped or failures or errors:
               raise SystemExit(
-                  "browser suite must execute both cases with zero skips"
+                  "browser suite must execute at least seven cases with zero skips"
               )
           PY
 

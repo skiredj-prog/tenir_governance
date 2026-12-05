@@ -1,0 +1,6 @@
+# The Dockerfile copies the build context (COPY . .). Secrets and local
+# state must not end up in an image layer.
+.env
+.envrc
+ledger/
+cockpit-browser-artifacts/

@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local R5 ledger and cockpit browser screenshots
+ledger/
+cockpit-browser-artifacts/

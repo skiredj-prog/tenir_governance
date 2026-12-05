@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -47,20 +48,29 @@ XSS = "<script>window.__xss=1</script><img src=x onerror=\"window.__xss=2\">\"'>
 REBOUND_NAME = "rebind.test"
 REPO = Path(__file__).resolve().parents[1]
 R5_ROOT = REPO / "r5_hardened" / "IRON_OMEGA_R5"
-ARTIFACTS = Path(os.environ.get("COCKPIT_ARTIFACT_DIR", "/opt/cursor/artifacts"))
-CHROME = next(
-    (
-        candidate
-        for candidate in (
-            os.environ.get("CHROME_PATH", ""),
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            shutil.which("google-chrome") or "",
-        )
-        if candidate and Path(candidate).exists()
-    ),
-    "",
+ARTIFACTS = Path(
+    os.environ.get("COCKPIT_ARTIFACT_DIR")
+    or Path(tempfile.gettempdir()) / "tenir-cockpit-browser-artifacts"
 )
+_EXPLICIT_CHROME = os.environ.get("CHROME_PATH", "")
+if REQUIRE_BROWSER:
+    # The required run uses the Chromium that the pinned Playwright installs,
+    # not whatever Chrome the machine carries, unless CHROME_PATH names one.
+    CHROME = _EXPLICIT_CHROME if _EXPLICIT_CHROME and Path(_EXPLICIT_CHROME).exists() else ""
+else:
+    CHROME = next(
+        (
+            candidate
+            for candidate in (
+                _EXPLICIT_CHROME,
+                "/usr/bin/google-chrome",
+                "/usr/bin/google-chrome-stable",
+                shutil.which("google-chrome") or "",
+            )
+            if candidate and Path(candidate).exists()
+        ),
+        "",
+    )
 
 if not REQUIRE_BROWSER and not CHROME:
     pytest.skip(
@@ -75,10 +85,7 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-@pytest.fixture(scope="module")
-def cockpit_origin(tmp_path_factory):
-    port = _free_port()
-    ledger = tmp_path_factory.mktemp("ledger") / "ledger.jsonl"
+def _launch(port: int, ledger: Path) -> subprocess.Popen:
     env = os.environ.copy()
     env.update(
         {
@@ -110,34 +117,41 @@ def cockpit_origin(tmp_path_factory):
         stderr=subprocess.STDOUT,
         text=True,
     )
-    origin = f"http://127.0.0.1:{port}"
     deadline = time.time() + 20
-    ready = False
     while time.time() < deadline:
         if process.poll() is not None:
             output = process.stdout.read() if process.stdout else ""
             raise RuntimeError(f"cockpit server exited early:\n{output}")
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                ready = True
-                break
+                return process
         except OSError:
             time.sleep(0.1)
-    if not ready:
-        process.kill()
-        raise RuntimeError("cockpit server did not accept connections")
+    process.kill()
+    raise RuntimeError("cockpit server did not accept connections")
+
+
+def _stop(process: subprocess.Popen) -> None:
+    process.terminate()
     try:
-        yield origin
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
 
 
 @pytest.fixture(scope="module")
-def browser():
+def cockpit_origin(tmp_path_factory):
+    port = _free_port()
+    process = _launch(port, tmp_path_factory.mktemp("ledger") / "ledger.jsonl")
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        _stop(process)
+
+
+@pytest.fixture(scope="module")
+def browser(record_testsuite_property):
     with sync_playwright() as playwright:
         args = [
             "--no-sandbox",
@@ -149,6 +163,9 @@ def browser():
             launched = playwright.chromium.launch(executable_path=CHROME, args=args)
         else:
             launched = playwright.chromium.launch(args=args)
+        record_testsuite_property(
+            "browser_under_test", f"{launched.version} ({CHROME or 'Playwright Chromium'})"
+        )
         try:
             yield launched
         finally:
@@ -334,8 +351,8 @@ class _LoopbackListener:
     leak through fetch() would complete. It must receive nothing.
     """
 
-    def __init__(self) -> None:
-        self.port = _free_port()
+    def __init__(self, port: int | None = None) -> None:
+        self.port = port or _free_port()
         self.requests: list[str] = []
         self._server = socket.socket()
         self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -451,3 +468,98 @@ def test_a_name_rebound_to_loopback_gets_neither_the_page_nor_the_api(cockpit_or
     loopback = page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
     assert loopback is not None and loopback.status == 200
     page.close()
+
+
+def test_a_lost_connection_stops_every_request_that_carries_the_token(browser, tmp_path):
+    port = _free_port()
+    process = _launch(port, tmp_path / "ledger.jsonl")
+    origin = f"http://127.0.0.1:{port}"
+    listener = None
+    try:
+        page = browser.new_page(viewport={"width": 1440, "height": 1100})
+        page.goto(origin + "/", wait_until="domcontentloaded")
+        _connect(page)
+        page.wait_for_function(
+            "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+        )
+        page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+        _stop(process)
+        page.wait_for_function(
+            "() => document.getElementById('connHint').textContent.includes('Automatic retries are stopped')",
+            timeout=15000,
+        )
+        # Another local process takes the same port, as it could after a crash.
+        listener = _LoopbackListener(port=port)
+        page.wait_for_timeout(7000)  # longer than the poll period and the first retry delay
+        assert page.locator("#wsLbl").inner_text() == "stopped"
+        _shot(page, "ch10_lost_connection_stopped.png")
+        page.close()
+    finally:
+        if process.poll() is None:
+            _stop(process)
+        if listener is not None:
+            listener.close()
+    assert listener.requests == []
+
+
+def test_a_ledger_value_that_cannot_be_converted_hides_nothing(cockpit_origin, browser):
+    hostile = {"toString": 1, "valueOf": 1}
+    entries = [
+        {
+            "entry_type": "observation",
+            "ces_state": "REST",
+            "membrane_decision": "allow",
+            "entry_hash": "a" * 64,
+            "timestamp": "2026-11-25T00:00:00Z",
+        },
+        {
+            "entry_type": hostile,
+            "ces_state": hostile,
+            "membrane_decision": hostile,
+            "override_operator": hostile,
+            "entry_hash": hostile,
+            "previous_hash": hostile,
+            "timestamp": hostile,
+        },
+    ]
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.route(
+        "**/api/v1/ledger/recent**",
+        lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps(entries)),
+    )
+    page.route(
+        "**/api/v1/state",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"mode": "SHADOW_PASSIVE", "ces_state": hostile, "s_score": hostile, "epoch_id": hostile}),
+        ),
+    )
+
+    def socket(ws):
+        ws.send(json.dumps({"type": "TRAJECTORY_UPDATE", "payload": {"s_score": hostile, "ces_state": hostile}}))
+
+    page.route_web_socket("**/ws/vps", socket)
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    _connect(page)
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    page.click(".tab[data-tab='forensics']")
+    page.click("#btnLoad")
+    page.wait_for_function("() => document.querySelectorAll('#timeline .tl-row').length === 2")
+    assert "toString" in page.locator("#timeline").inner_text()
+    page.close()
+
+
+def test_token_in_the_url_is_detected_by_parameter_name_only(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 1000, "height": 700})
+    page.goto(cockpit_origin + "/?TOKEN=x", wait_until="domcontentloaded")
+    assert "Do not put the API token in the URL" in page.locator("#connHint").inner_text()
+    page.goto(cockpit_origin + "/?notoken=1", wait_until="domcontentloaded")
+    _connect(page)
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    page.close()
+

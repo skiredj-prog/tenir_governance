@@ -311,6 +311,11 @@ async def handle_client(
             except json.JSONDecodeError:
                 await hub.send_to(ws, build_frame("ERROR", {"detail": "Invalid JSON"}, 0))
                 continue
+            # A frame that is not an object, or whose payload is not one, is
+            # answered with ERROR instead of raising out of the handler.
+            if not isinstance(msg, dict) or not isinstance(msg.get("payload", {}), dict):
+                await hub.send_to(ws, build_frame("ERROR", {"detail": "Expected a JSON object with an object payload"}, 0))
+                continue
 
             msg_type = msg.get("type", "")
             payload = msg.get("payload", {})
@@ -327,10 +332,14 @@ async def handle_client(
 
             elif msg_type == "OPERATOR_NOTE":
                 note = payload.get("note", "")
-                if note:
+                author = payload.get("operator_id", "anonymous")
+                if not isinstance(author, str) or not author:
+                    author = "anonymous"
+                if isinstance(note, str) and note:
+                    # "from" is what the client declared, not a verified identity.
                     await hub.broadcast(build_frame("OPERATOR_NOTE_BROADCAST", {
                         "note": note[:500],
-                        "from": payload.get("operator_id", "anonymous"),
+                        "from": author[:128],
                     }, hub.next_sequence()))
 
             else:

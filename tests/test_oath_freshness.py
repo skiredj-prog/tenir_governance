@@ -1,7 +1,8 @@
 """Oath freshness for the hardened KeyCeremony (OATH-01).
 
 A valid HMAC and an unused nonce are not enough. The signed timestamp has
-to be an aware UTC instant inside the configured age and future-skew window.
+to carry an explicit offset and, once moved to UTC, fall inside the
+configured age and future-skew window.
 The nonce is stored only after both checks succeed.
 """
 
@@ -208,3 +209,47 @@ def test_non_ascii_or_surrogate_fields_fail_verification_without_raising(field, 
         return
     signed[field] = value
     assert _verify(ceremony, signed) is False
+
+
+def _signed_raw(ceremony: KeyCeremony, timestamp: str, nonce: str) -> dict:
+    payload = f"{ceremony.OATH_TEXT}|0|{OPERATOR}|{nonce}|{timestamp}"
+    signature = hmac.new(ceremony._epoch_key(0), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return {
+        "oath_text": ceremony.OATH_TEXT,
+        "signature": signature,
+        "epoch_id": 0,
+        "operator_id": OPERATOR,
+        "nonce": nonce,
+        "timestamp": timestamp,
+    }
+
+
+@pytest.mark.parametrize("timestamp", ["0001-01-01T00:00:00+00:01", "9999-12-31T23:59:59-00:01"])
+@pytest.mark.parametrize("signed", [True, False], ids=["signed", "unsigned"])
+def test_out_of_range_timestamp_fails_without_raising(timestamp, signed):
+    ceremony = _ceremony()
+    oath = _signed_raw(ceremony, timestamp, f"edge-{signed}")
+    if not signed:
+        oath["signature"] = "0" * 64
+    assert _verify(ceremony, oath) is False
+    assert oath["nonce"] not in ceremony._used_nonces
+
+
+def test_timestamp_is_not_parsed_before_the_signature_matches(monkeypatch):
+    import r5_distributed_crypto.merkle.distributed_ledger as ledger_module
+
+    calls = []
+    monkeypatch.setattr(ledger_module, "_parse_oath_timestamp", lambda value: calls.append(value))
+    ceremony = _ceremony()
+    oath = _signed(ceremony, NOW, nonce="order-1")
+    oath["signature"] = "0" * 64
+    assert _verify(ceremony, oath) is False
+    assert calls == []
+
+
+def test_any_explicit_offset_is_normalised_to_utc():
+    ceremony = _ceremony()
+    plus_five = NOW.astimezone(timezone(timedelta(hours=5))).isoformat()
+    assert plus_five.endswith("+05:00")
+    assert _verify(ceremony, _signed_raw(ceremony, plus_five, "offset-1")) is True
+

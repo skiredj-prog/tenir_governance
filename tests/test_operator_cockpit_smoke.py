@@ -435,3 +435,193 @@ def test_allowed_hosts_setting_adds_names_to_loopback():
 def test_allowed_hosts_setting_refuses_wildcards_ports_and_malformed_names(raw):
     with pytest.raises(RuntimeError, match="TENIR_ALLOWED_HOSTS"):
         r5_server._parse_allowed_hosts(raw)
+
+
+# ─── Final review of #148: findings closed in this branch ────────────────────
+
+
+def _transition(client, target):
+    oath = client.post("/api/v1/oath/sign", headers=_auth(), json={"operator_id": OPERATOR}).json()
+    response = client.post(
+        "/api/v1/transition",
+        headers=_auth(),
+        json={
+            "operator_id": OPERATOR,
+            "target_mode": target,
+            "oath_text": oath["oath_text"],
+            "oath_signature": oath["signature"],
+            "nonce": oath["nonce"],
+            "timestamp": oath["timestamp"],
+        },
+    )
+    return oath, response
+
+
+def test_a_ledger_with_a_signed_transition_reloads_after_a_restart(client):
+    current = client.get("/api/v1/state", headers=_auth()).json()["mode"]
+    oath, response = _transition(client, "SHADOW_PASSIVE" if current == "SHADOW_CRITICAL" else "SHADOW_CRITICAL")
+    assert response.status_code == 200, response.text
+    lines = [json.loads(line) for line in Path(os.environ["LEDGER_PATH"]).read_text().splitlines() if line.strip()]
+    signed = [entry for entry in lines if entry.get("override_signature")]
+    assert signed, "the ledger must hold at least one signed transition for this check"
+    # The server builds its ledger this way at startup.
+    reloaded = r5_server.DistributedLedger(ledger_path=os.environ["LEDGER_PATH"])
+    assert reloaded.recover_last_mode(default="SHADOW_OFF") == signed[-1]["transition_to_mode"]
+    assert signed[-1]["transition_to_mode"] == response.json()["to_mode"]
+    used = reloaded.recover_used_nonces()
+    assert {entry["override_nonce"] for entry in signed} <= used
+    restarted = r5_server.KeyCeremony(SECRET, used_nonces=used)
+    replay = dict(oath)
+    assert restarted.verify_oath(
+        oath_text=replay["oath_text"],
+        signature=replay["signature"],
+        epoch_id=int(replay["epoch_id"]),
+        operator_id=OPERATOR,
+        nonce=signed[-1]["override_nonce"],
+        timestamp=replay["timestamp"],
+    ) is False
+
+
+@pytest.mark.parametrize("timestamp", ["0001-01-01T00:00:00+00:01", "9999-12-31T23:59:59-00:01"])
+def test_out_of_range_oath_timestamp_is_403_not_500(client, timestamp):
+    current = client.get("/api/v1/state", headers=_auth()).json()["mode"]
+    response = client.post(
+        "/api/v1/transition",
+        headers=_auth(),
+        json={
+            "operator_id": OPERATOR,
+            "target_mode": "SHADOW_PASSIVE" if current == "SHADOW_CRITICAL" else "SHADOW_CRITICAL",
+            "oath_text": "x",
+            "oath_signature": "0" * 64,
+            "nonce": "edge-" + timestamp[:4],
+            "timestamp": timestamp,
+        },
+    )
+    assert response.status_code == 403, response.text
+
+
+@pytest.mark.parametrize("variable", ["TENIR_API_TOKEN", "OATH_SECRET"])
+def test_the_published_placeholder_secrets_refuse_to_start(tmp_path, variable):
+    import subprocess
+
+    env = dict(os.environ)
+    env[variable] = "replace-with-a-random-secret-at-least-32-characters"
+    env["LEDGER_PATH"] = str(tmp_path / "ledger.jsonl")
+    env["PYTHONPATH"] = str(_R5_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    script = (
+        "import asyncio\n"
+        "from r5_hardened.IRON_OMEGA_R5 import r5_server\n"
+        "async def main():\n"
+        "    async with r5_server.lifespan(r5_server.app):\n"
+        "        pass\n"
+        "asyncio.run(main())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode != 0
+    assert f"{variable} still holds the .env.example placeholder" in result.stderr
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def test_cockpit_page_cannot_be_held_by_its_opener(client):
+    response = client.get("/")
+    assert response.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+    assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+
+
+def _ws_scope(protocol_lines):
+    headers = [(b"host", b"127.0.0.1:8000")]
+    headers += [(b"sec-websocket-protocol", line.encode("ascii")) for line in protocol_lines]
+    return {"type": "websocket", "path": "/ws/vps", "headers": headers, "query_string": b""}
+
+
+@pytest.mark.parametrize("order", ["bearer-first", "plain-first"])
+def test_a_protocol_offer_split_over_two_header_lines_is_one_list(order):
+    from starlette.websockets import WebSocket
+
+    lines = [_ws_protocol(TOKEN), r5_server.WS_SELECTED_PROTOCOL]
+    if order == "plain-first":
+        lines.reverse()
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        return None
+
+    socket = WebSocket(_ws_scope(lines), receive, send)
+    supplied, selected = r5_server._websocket_credentials(socket)
+    assert supplied == TOKEN
+    assert selected == r5_server.WS_SELECTED_PROTOCOL
+
+
+def test_only_the_canonical_base64url_spelling_of_the_token_is_accepted():
+    canonical = _ws_protocol(TOKEN)[len("bearer.b64url."):]
+    assert r5_server._decode_b64url_token(canonical) == TOKEN
+    variants = [
+        canonical[:10] + "!!" + canonical[10:],
+        canonical + "=",
+        canonical + "A",
+        " " + canonical,
+        "",
+    ]
+    for variant in variants:
+        assert r5_server._decode_b64url_token(variant) == "", variant
+    # "YWI" is the canonical spelling of "ab"; "YWJ" sets unused trailing bits.
+    assert r5_server._decode_b64url_token("YWI") == "ab"
+    assert r5_server._decode_b64url_token("YWJ") == ""
+
+
+def test_a_non_canonical_token_spelling_cannot_open_the_websocket(client):
+    canonical = _ws_protocol(TOKEN)
+    variant = canonical[:24] + "!!" + canonical[24:]
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect("/ws/vps", subprotocols=[variant]) as socket:
+            socket.receive_json()
+    assert refused.value.code == 1008
+
+
+@pytest.mark.parametrize(
+    "frame",
+    ["[]", "1", '"text"', '{"type":"OPERATOR_NOTE","payload":"x"}', '{"type":"OPERATOR_NOTE","payload":{"note":{"a":1}}}'],
+)
+def test_a_frame_that_is_not_an_object_gets_an_error_and_the_socket_stays_open(client, frame):
+    with client.websocket_connect("/ws/vps", subprotocols=[_ws_protocol(TOKEN)]) as socket:
+        assert socket.receive_json()["type"] == "CONNECTED"
+        socket.send_text(frame)
+        if "OPERATOR_NOTE" in frame and "payload\":{" in frame:
+            # A non-string note is ignored without a broadcast.
+            pass
+        else:
+            assert socket.receive_json()["type"] == "ERROR"
+        socket.send_text('{"type":"PING","payload":{}}')
+        assert socket.receive_json()["type"] == "PONG"
+
+
+def test_adjudicate_reports_the_mode_it_decided_under(client, monkeypatch):
+    hub = r5_server.get_hub()
+    original = hub.broadcast_trajectory
+    before = r5_server.app.state.mode
+
+    async def transition_during_broadcast(**kwargs):
+        r5_server.app.state.mode = "ENFORCE"
+        return await original(**kwargs)
+
+    monkeypatch.setattr(hub, "broadcast_trajectory", transition_during_broadcast)
+    try:
+        response = client.post(
+            "/api/v1/adjudicate",
+            headers=_auth(),
+            json={"runtime_object": _runtime_object(), "actor_ref": OPERATOR, "case_id": "mode-race"},
+        )
+    finally:
+        r5_server.app.state.mode = before
+    assert response.status_code == 200, response.text
+    assert response.json()["operating_mode"] == before
+

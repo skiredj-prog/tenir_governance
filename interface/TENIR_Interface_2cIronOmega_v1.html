@@ -9,7 +9,7 @@
   TENIR Interface 2cIronOmega v1
   Served by the hardened kernel on the same loopback origin (GET /).
   Auth: shared Bearer TENIR_API_TOKEN plus TENIR_OPERATOR_ID. Both are required.
-  API and WebSocket bases are configurable and must stay on localhost or 127.0.0.1.
+  It talks only to the origin that served it: a typed API or WebSocket base must be that origin.
   Surfaces: Operator Cockpit · Forensics Console · Authority Ceremony
   Backlog: Board Workbench (OPI/ESI/Value Plane), AI Journal, BFF layer
 */
@@ -690,7 +690,7 @@ select.inp {
 <script>
 /* ============================================================
    TENIR Interface 2cIronOmega v1 — Runtime
-   Same-origin by default. API and WS bases stay on loopback.
+   Talks only to the origin that served the page.
    Auth: Bearer TENIR_API_TOKEN (required) and TENIR_OPERATOR_ID.
    ============================================================ */
 
@@ -712,8 +712,21 @@ const st = {
   evCount: 0,
   entries: [],      // forensics ledger
   s: null,
-  mode: null
+  mode: null,
+  halted: ''        // set when the connection is lost; cleared by Apply
 };
+
+// After the server goes away, whatever process takes its port next is the
+// same origin. Nothing carrying the token is sent again until Apply.
+function haltLink(reason) {
+  if (st.halted) return;
+  st.halted = reason + ' Automatic retries are stopped so the token is not sent to whatever answers on this port next. Check that the R5 server is running, then press Apply.';
+  closeWS();
+  const dot = document.getElementById('wsDot');
+  dot.className = 'ws-dot fail';
+  document.getElementById('wsLbl').textContent = 'stopped';
+  document.getElementById('connHint').textContent = st.halted;
+}
 
 function isLoopbackHost(hostname) {
   const host = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
@@ -743,8 +756,9 @@ function parseBase(raw, kind) {
   if (!isLoopbackHost(url.hostname)) {
     throw new Error(kind + ' base must be localhost or 127.0.0.1.');
   }
-  // The token goes only to the server that served this page. Another
-  // loopback port can belong to any local process.
+  // The token goes only to this page's own origin. Another loopback port can
+  // belong to any local process; so can this port once the server stops,
+  // which is why a lost connection stops all automatic requests (haltLink).
   const pageScheme = location.protocol === 'https:' ? 'https:' : 'http:';
   const expected = kind === 'WS' ? (pageScheme === 'https:' ? 'wss:' : 'ws:') : pageScheme;
   if (url.protocol !== expected || url.host !== location.host) {
@@ -778,12 +792,17 @@ function wsBase() {
 const jwt = () => document.getElementById('jwtInp').value.trim();
 const operatorId = () => document.getElementById('opSession').value.trim();
 
+function urlCarriesToken() {
+  return [...new URLSearchParams(location.search).keys()].some(k => /^(api_)?token$/i.test(k));
+}
+
 function sessionError() {
   const lock = pageLock();
   if (lock) return lock;
-  if (location.search.includes('token=') || location.search.includes('api_token=')) {
+  if (urlCarriesToken()) {
     return 'Do not put the API token in the URL. Paste it into the Bearer field.';
   }
+  if (st.halted) return st.halted;
   if (!jwt()) return 'API token required. Paste TENIR_API_TOKEN (Bearer, at least 32 characters).';
   if (!operatorId()) return 'Operator id required. It must match TENIR_OPERATOR_ID.';
   try { apiBase(); wsBase(); }
@@ -832,7 +851,12 @@ async function call(method, path, body=null) {
   if (blocked) throw new Error(blocked);
   const opts = { method, headers: hdrs() };
   if (body) opts.body = JSON.stringify(body);
-  const r = await fetch(apiBase() + path, opts);
+  let r;
+  try { r = await fetch(apiBase() + path, opts); }
+  catch (_) {
+    haltLink('The R5 server did not answer.');
+    throw new Error(st.halted);
+  }
   const d = await r.json().catch(() => ({ detail: r.statusText }));
   if (!r.ok) {
     const msg = detailText(d.detail);
@@ -883,18 +907,22 @@ function asView(d) {
   if (!d || typeof d !== 'object') return {};
   const view = (d.payload && typeof d.payload === 'object') ? Object.assign({}, d, d.payload) : Object.assign({}, d);
   if (!view.operating_mode && view.mode) view.operating_mode = view.mode;
-  if (view.current_epoch != null && view.epoch_id == null) view.epoch_id = String(view.current_epoch);
+  if (view.current_epoch != null && view.epoch_id == null) view.epoch_id = asText(view.current_epoch);
   if (view.entry_hash && !view.latest_hash) view.latest_hash = view.entry_hash;
   return view;
 }
 
+// Server, ledger and WebSocket values are untrusted JSON. String() throws on
+// an object whose toString is not a function, so objects are serialised.
 function asText(value) {
   if (value == null) return '';
-  return typeof value === 'string' ? value : String(value);
+  if (typeof value === 'string') return value;
+  try { return typeof value === 'object' ? JSON.stringify(value) : String(value); }
+  catch (_) { return '[unreadable]'; }
 }
 
 function asNumber(value) {
-  if (typeof value === 'boolean' || value == null || value === '') return null;
+  if (typeof value === 'boolean' || typeof value === 'object' || value == null || value === '') return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
@@ -1106,10 +1134,10 @@ function addEvent(d, type='EVENT') {
 
   const t = new Date();
   const ts = t.toTimeString().split(' ')[0];
-  const ces = d.ces_state || type;
+  const ces = asText(d.ces_state || type);
   const col = Object.prototype.hasOwnProperty.call(CES_COLOR, ces) ? CES_COLOR[ces] : 'var(--txt)';
-  const h = d.hash || d.entry_hash || '';
-  const mem = d.membrane_decision || '';
+  const h = asText(d.hash || d.entry_hash || '');
+  const mem = asText(d.membrane_decision || '');
 
   const div = document.createElement('div');
   div.className = 'ev';
@@ -1121,16 +1149,17 @@ function addEvent(d, type='EVENT') {
   const typeEl = document.createElement('div');
   typeEl.className = 'ev-type';
   typeEl.style.color = col;
-  typeEl.textContent = String(ces);
+  typeEl.textContent = ces;
   const metaEl = document.createElement('div');
   metaEl.className = 'ev-meta';
-  const score = (d.s_score != null && Number.isFinite(Number(d.s_score))) ? Number(d.s_score).toFixed(3) : '—';
-  metaEl.textContent = 'S=' + score + (mem ? ' · ' + String(mem) : '');
+  const sv = asNumber(d.s_score);
+  const score = sv != null ? sv.toFixed(3) : '—';
+  metaEl.textContent = 'S=' + score + (mem ? ' · ' + mem : '');
   bodyEl.append(typeEl, metaEl);
   if (h) {
     const hashEl = document.createElement('div');
     hashEl.className = 'ev-hash';
-    hashEl.textContent = String(h).slice(0, 22) + '…';
+    hashEl.textContent = h.slice(0, 22) + '…';
     bodyEl.appendChild(hashEl);
   }
   div.append(timeEl, bodyEl);
@@ -1172,7 +1201,9 @@ function connectWS() {
   try { st.ws = new WebSocket(url, [WS_SELECTED_PROTOCOL, wsProtocol(jwt())]); }
   catch (e) { schedRetry(); return; }
 
+  let opened = false;
   st.ws.onopen = () => {
+    opened = true;
     dot.className = 'ws-dot live';
     lbl.textContent = url.replace(/^wss?:\/\//, '');
     st.wsDelay = 1200;
@@ -1188,10 +1219,18 @@ function connectWS() {
       updateBar(d); pushPoint(d); addEvent(d, d.type || 'EVENT');
     } catch (_) {}
   };
-  st.ws.onclose = () => {
+  st.ws.onclose = (event) => {
+    // The page closes its own sockets through closeWS, which removes this
+    // handler first. A refused handshake (wrong token or origin) is not
+    // retried with the same token. A stream that was open and closed means
+    // the server went away: everything carrying the token stops.
+    if (opened) {
+      haltLink('The live stream closed (code ' + event.code + ').');
+      return;
+    }
+    st.ws = null;
     dot.className = 'ws-dot fail';
-    lbl.textContent = 'Disconnected';
-    schedRetry();
+    lbl.textContent = 'refused';
   };
   st.ws.onerror = () => { dot.className = 'ws-dot fail'; };
 }
@@ -1250,7 +1289,8 @@ document.getElementById('adjBtn').addEventListener('click', async () => {
     badge.textContent = v;
     badge.className = 'badge ' + (MEM_CLASS[v]||'b-dim');
     badge.style.display = 'inline-flex';
-    const score = r.s_score != null ? Number(r.s_score).toFixed(4) : '—';
+    const sv = asNumber(r.s_score);
+    const score = sv != null ? sv.toFixed(4) : '—';
     detail.textContent = `S=${score} · ${r.ces_state||'—'} · ${r.operating_mode||st.mode||''} · ${(r.entry_id||'').slice(0,10)}`;
 
     updateBar(Object.assign({ pressure: runtime.scores.pressure, velocity: runtime.scores.velocity, capacity: runtime.scores.capacity }, r));
@@ -1336,14 +1376,15 @@ function renderTL(entries) {
     return;
   }
   [...entries].reverse().forEach((entry, idx) => {
-    const type = String(entry.entry_type || entry.type || 'UNKNOWN');
+    if (!entry || typeof entry !== 'object') entry = { value: entry };
+    const type = asText(entry.entry_type || entry.type || 'UNKNOWN');
     const ts = entryDate(entry.timestamp);
     const rel = relTime(ts);
-    const hash = String(entry.hash || entry.entry_hash || '');
-    const parentHash = String(entry.previous_hash || entry.parent_hash || '');
-    const op = String(entry.override_operator || entry.operator_id || entry.actor || '');
-    const ces = String(entry.ces_state || '');
-    const dec = String(entry.membrane_decision || entry.decision || '');
+    const hash = asText(entry.hash || entry.entry_hash || '');
+    const parentHash = asText(entry.previous_hash || entry.parent_hash || '');
+    const op = asText(entry.override_operator || entry.operator_id || entry.actor || '');
+    const ces = asText(entry.ces_state || '');
+    const dec = asText(entry.membrane_decision || entry.decision || '');
     const known = { ADJUDICATION:'b-blue', TRANSITION:'b-purple', OATH:'b-amber', GENESIS:'b-dim',
       observation:'b-blue', control_transition:'b-purple' };
     const dots = { ADJUDICATION:'td-ADJ', TRANSITION:'td-TRANS', OATH:'td-OATH', GENESIS:'td-GEN',
@@ -1418,6 +1459,7 @@ function togTL(idx) {
 function entryDate(ts) {
   if (ts == null || ts === '') return new Date();
   if (typeof ts === 'number') return new Date(ts < 1e12 ? ts * 1000 : ts);
+  if (typeof ts !== 'string') return new Date();
   const parsed = new Date(ts);
   return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
 }
@@ -1572,7 +1614,7 @@ function loadSession() {
   document.getElementById('wsBase').value = storageGet(STORE.ws);
   document.getElementById('opSession').value = storageGet(STORE.op);
   document.getElementById('jwtInp').value = '';
-  if (query.has('token') || query.has('api_token')) {
+  if (urlCarriesToken()) {
     document.getElementById('connHint').textContent = 'Do not put the API token in the URL. Paste it into the Bearer field.';
   } else if (query.has('api') || query.has('ws')) {
     urlNotice = 'The api and ws URL parameters are ignored. This cockpit talks only to the server that served the page.';
@@ -1582,6 +1624,8 @@ function loadSession() {
 }
 
 function applySession() {
+  st.halted = '';
+  st.wsDelay = 1200;
   rememberSession();
   closeWS();
   connectWS();

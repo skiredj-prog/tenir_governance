@@ -22,7 +22,8 @@ Environment variables:
   OLLAMA_URL         http://localhost:11434
   LEDGER_PATH        ledger/tenir_ledger.jsonl
   OATH_SECRET        <production secret>
-  PEER_NODES         https://node2:8443,https://node3:8443 (comma-separated; valid TLS certificates required)
+  PEER_NODES         https://node2:8443,https://node3:8443 (comma-separated; valid TLS certificates required;
+                     each peer must list the name used to call it in its TENIR_ALLOWED_HOSTS)
   TENIR_ALLOWED_HOSTS  extra host names accepted in Host (comma-separated, no port; loopback is always accepted)
 """
 
@@ -77,6 +78,15 @@ logger = logging.getLogger("r5.server")
 
 # ─── LIFESPAN ─────────────────────────────────────────────────────────────────
 
+# The secrets shipped in .env.example are public. A copy left unchanged must
+# not start a server whose only access control is that token.
+_PLACEHOLDER_SECRET_MARKER = "replace-with"
+
+
+def _is_placeholder_secret(value: str) -> bool:
+    return _PLACEHOLDER_SECRET_MARKER in value.strip().lower()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("[R5] Starting IRON OMEGA R5 server…")
@@ -84,6 +94,8 @@ async def lifespan(app: FastAPI):
     api_token = os.getenv("TENIR_API_TOKEN", "")
     if len(api_token) < 32:
         raise RuntimeError("TENIR_API_TOKEN must be configured with at least 32 characters.")
+    if _is_placeholder_secret(api_token):
+        raise RuntimeError("TENIR_API_TOKEN still holds the .env.example placeholder. Generate a random secret.")
     app.state.api_token = api_token
     app.state.operator_id = os.getenv("TENIR_OPERATOR_ID", "").strip()
     if not app.state.operator_id:
@@ -140,9 +152,11 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(
             "OATH_SECRET environment variable is required and must contain at least 32 characters. "
             "This secret signs the SHADOW->ENFORCE oath ceremony (KeyCeremony). "
-            "There is no safe default: refusing to start with an unset or "
-            "well-known signing secret would allow forged mode-transition oaths."
+            "There is no safe default: starting with an unset or short "
+            "signing secret would allow forged mode-transition oaths."
         )
+    if _is_placeholder_secret(oath_secret):
+        raise RuntimeError("OATH_SECRET still holds the .env.example placeholder. Generate a random secret.")
     ledger = get_ledger(ledger_path)
     used_nonces = ledger.recover_used_nonces()
     ceremony = get_ceremony(oath_secret, used_nonces=used_nonces)
@@ -372,6 +386,8 @@ def _cockpit_file() -> HTMLResponse:
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": policy,
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Resource-Policy": "same-origin",
             "Referrer-Policy": "no-referrer",
             "X-Content-Type-Options": "nosniff",
         },
@@ -389,6 +405,9 @@ async def operator_cockpit_alias():
     return _cockpit_file()
 
 
+_B64URL_UNPADDED = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def _decode_b64url_token(raw: str) -> str:
     """Decode a token carried in a WebSocket subprotocol.
 
@@ -397,11 +416,19 @@ def _decode_b64url_token(raw: str) -> str:
     stays inside the RFC 6455 token alphabet. The decoded value is still
     compared with the configured bearer secret.
     """
+    if not raw or len(raw) % 4 == 1 or _B64URL_UNPADDED.fullmatch(raw) is None:
+        return ""
     padded = raw + ("=" * (-len(raw) % 4))
     try:
-        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        token = decoded.decode("utf-8")
     except (ValueError, UnicodeError):
         return ""
+    # Only the canonical spelling is accepted, so one token has one
+    # subprotocol string (unused trailing bits must be zero).
+    if base64.urlsafe_b64encode(decoded).rstrip(b"=").decode("ascii") != raw:
+        return ""
+    return token
 
 
 # A client that also offers this name gets it back in the 101 response,
@@ -432,7 +459,9 @@ def _websocket_credentials(ws: WebSocket) -> tuple[str, Optional[str]]:
     scheme, _, header_token = (ws.headers.get("authorization") or "").partition(" ")
     if scheme.lower() == "bearer" and header_token:
         return header_token, None
-    offered = [p.strip() for p in (ws.headers.get("sec-websocket-protocol") or "").split(",")]
+    # RFC 6455 11.3.4: the header may repeat; all lines form one list.
+    joined = ",".join(ws.headers.getlist("sec-websocket-protocol"))
+    offered = [p.strip() for p in joined.split(",") if p.strip()]
     supplied = ""
     selected: Optional[str] = None
     for protocol in offered:
@@ -529,7 +558,11 @@ async def adjudicate(req: AdjudicationRequest):
       5. Neo4j graph persist
       6. WebSocket broadcast to all VPS clients
     """
-    if app.state.mode == "SHADOW_OFF":
+    # Read once: a transition that commits while this request awaits the
+    # ledger, Neo4j or the WebSocket broadcast must not change the mode this
+    # decision reports.
+    mode = app.state.mode
+    if mode == "SHADOW_OFF":
         return AdjudicationResponse(
             entry_id=None,
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -540,7 +573,7 @@ async def adjudicate(req: AdjudicationRequest):
             ces_state="NOT_EVALUATED",
             membrane_decision=MembraneDecisionNames.NOT_EVALUATED,
             rationale="Governance evaluation is disabled in SHADOW_OFF; no input was parsed or recorded.",
-            operating_mode=app.state.mode,
+            operating_mode=mode,
             nsl_backend=None,
             nsl_confidence=None,
             entry_hash=None,
@@ -559,7 +592,7 @@ async def adjudicate(req: AdjudicationRequest):
             runtime_object = validate_runtime_object(req.runtime_object)
             kernel_result = app.state.tenir_kernel.adjudicate_runtime_object(
                 runtime_object,
-                mode=app.state.mode,
+                mode=mode,
             )
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -575,7 +608,7 @@ async def adjudicate(req: AdjudicationRequest):
             final_ast=runtime_object,
         )
     else:
-        if app.state.mode == "ENFORCE":
+        if mode == "ENFORCE":
             raise HTTPException(
                 status_code=422,
                 detail="ENFORCE requires a canonical TENIR 2.0 schema 1.2 runtime_object.",
@@ -611,7 +644,7 @@ async def adjudicate(req: AdjudicationRequest):
         d2s_de2=trajectory.d2s_de2,
         option_space=option_space,
         projected_events_to_zero=trajectory.horizon_events,
-        operating_mode=_policy_mode(app.state.mode),
+        operating_mode=_policy_mode(mode),
     )
     if geometry_result:
         policy_rationale = (
@@ -624,7 +657,7 @@ async def adjudicate(req: AdjudicationRequest):
             alert = True
             membrane_decision = (
                 MembraneDecisionNames.BLOCK
-                if app.state.mode == "ENFORCE"
+                if mode == "ENFORCE"
                 else MembraneDecisionNames.ALLOW_WITH_INTENDED_BLOCK
             )
             policy_rationale = f"{policy_rationale} TENIR 2.0 runtime gates: {kernel_result['rationale']}"
@@ -647,7 +680,7 @@ async def adjudicate(req: AdjudicationRequest):
         tenant_id=app.state.tenant_id,
         workflow_id=str(workflow_id),
         membrane_decision=membrane_decision,
-        operating_mode=app.state.mode,
+        operating_mode=mode,
         s_score=trajectory.s_score,
         ds_de=trajectory.ds_de,
         ces_state=ces_state,
@@ -682,7 +715,7 @@ async def adjudicate(req: AdjudicationRequest):
             ds_de=trajectory.ds_de,
             d2s_de2=trajectory.d2s_de2,
             horizon_events=trajectory.horizon_events,
-            operating_mode=app.state.mode,
+            operating_mode=mode,
             membrane_decision=membrane_decision,
             rationale=rationale,
             previous_entry_id=None,
@@ -699,7 +732,7 @@ async def adjudicate(req: AdjudicationRequest):
         d2s_de2=trajectory.d2s_de2,
         horizon=trajectory.horizon_events,
         ces_state=ces_state,
-        operating_mode=app.state.mode,
+        operating_mode=mode,
         membrane_decision=membrane_decision,
         workflow_id=str(workflow_id),
     )
@@ -722,7 +755,7 @@ async def adjudicate(req: AdjudicationRequest):
         ces_state=ces_state,
         membrane_decision=membrane_decision,
         rationale=rationale,
-        operating_mode=app.state.mode,
+        operating_mode=mode,
         nsl_backend=record.inference_backend,
         nsl_confidence=record.confidence,
         entry_hash=entry.entry_hash,

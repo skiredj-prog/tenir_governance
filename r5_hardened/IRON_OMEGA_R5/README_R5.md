@@ -91,8 +91,10 @@ export PEER_NODES=              # Leave empty for single-node mode
 ### 4. Run
 
 ```bash
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+uvicorn r5_server:app --host 127.0.0.1 --port 8000
 ```
+
+Bind to loopback. The server answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, plus the names listed in `TENIR_ALLOWED_HOSTS`.
 
 ### 5. VPS Engine
 
@@ -206,14 +208,20 @@ deterministically. No GPU, no Ollama, no network required.
 # a TLS-enabled peer endpoint; the HTTP API examples above are local API examples,
 # not valid PEER_NODES values.
 
+# Each node accepts only the Host names it knows: list the names peers use to call it.
+# Without them, the epoch check gets 400 'Host not allowed' and is logged as an error.
+# Multi-node stays restricted to development and test while FM-20 is open.
+export TENIR_ALLOWED_HOSTS=node1
 export PEER_NODES=https://node2:8443,https://node3:8443
 uvicorn r5_server:app --host 0.0.0.0 --port 8000
 
 # Node 2
+export TENIR_ALLOWED_HOSTS=node2
 export PEER_NODES=https://node1:8443,https://node3:8443
 uvicorn r5_server:app --host 0.0.0.0 --port 8000
 
 # Node 3
+export TENIR_ALLOWED_HOSTS=node3
 export PEER_NODES=https://node1:8443,https://node2:8443
 uvicorn r5_server:app --host 0.0.0.0 --port 8000
 ```

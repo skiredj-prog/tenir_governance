@@ -16,19 +16,28 @@ Not a release: no version number, tag or publication. Every change below is in t
 - **Oath freshness.** `KeyCeremony.verify_oath` refuses an oath whose timestamp is missing, naive or unparseable, older than `TENIR_OATH_MAX_AGE_SECONDS` (default 300, at most 3600) or further ahead than `TENIR_OATH_FUTURE_SKEW_SECONDS` (default 30, at most 300). Both edges are included. A value out of range refuses to start. The nonce is stored only after the signature and the window both succeed.
 - **Host allowlist.** An HTTP request or WebSocket handshake whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` (any port), or a name in `TENIR_ALLOWED_HOSTS`, gets `400 Host not allowed` or a refused handshake before any route, `/health` included. So does a request without exactly one `Host`. A malformed `TENIR_ALLOWED_HOSTS` entry, a wildcard or a port refuses to start.
 - **WebSocket `/ws/vps`.** A browser handshake whose `Origin` is not loopback is refused, even with the token. The token is also accepted as the subprotocol `bearer.b64url.<base64url>`. A client that also offers `tenir.cockpit.v1` gets that name back instead of the token-bearing protocol; a client that offers only a `bearer.` protocol still gets it echoed.
-- **Non-ASCII credentials.** A non-ASCII bearer token, operator id or oath field is an ordinary mismatch: `401` or `403`, no longer a `500`.
+- **Non-ASCII credentials.** A non-ASCII bearer token, operator id or oath field is an ordinary mismatch: `401` or `403`, no longer a `500`. So is an oath timestamp outside the datetime range, which is read only after the signature matches.
+- **Placeholder secrets.** A `TENIR_API_TOKEN` or `OATH_SECRET` that still holds the `.env.example` placeholder refuses to start.
+- **WebSocket token spelling.** Only the canonical base64url spelling of the token is accepted in the subprotocol, and an offer split over several `Sec-WebSocket-Protocol` lines is read as one list. A frame that is not a JSON object gets an `ERROR` frame instead of dropping the connection.
 - `.env.example` leaves `TENIR_CORS_ORIGINS` empty: the page is same-origin.
+
+### Fixed
+
+- **Restart after a signed transition.** Reloading a ledger that holds a signed mode transition failed with `LedgerIntegrityError` (`Tampering detected`), because the reload did not hash the signature and operator fields that the append and `verify_full_chain` hash. The server could not restart after the documented ceremony, so the mode and the used nonces were never recovered from the ledger. The reload now hashes the same fields. This was already the case before this branch.
+- **Mode reported by `/api/v1/adjudicate`.** The handler reads the mode once, so a transition that commits while it awaits the ledger, Neo4j or the broadcast no longer changes the mode the response reports.
 
 ### Added
 
-- The cockpit page (`interface/TENIR_Interface_2cIronOmega_v1.html`) is served at `/` and `/cockpit` with a per-response nonce CSP (`connect-src 'self'`), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. It talks only to the origin that served it: the `api` and `ws` URL parameters are ignored and a typed base on another origin is refused. Ledger, WebSocket and error text is written as text. The token lives in page memory only. A line under the posture bar states the scope above.
-- Tests: `tests/test_operator_cockpit_smoke.py` and `tests/test_oath_freshness.py`, run by Gate 3, and `tests/test_operator_cockpit_browser.py`, run by the job `Operator cockpit browser (Playwright + Chromium)` on the exact pull-request head with a read-only token and pinned actions. That job fails if a case is skipped or fewer than four ran.
+- The cockpit page (`interface/TENIR_Interface_2cIronOmega_v1.html`) is served at `/` and `/cockpit` with a per-response nonce CSP (`connect-src 'self'`), `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. It talks only to the origin that served it: the `api` and `ws` URL parameters are ignored and a typed base on another origin is refused. Ledger, WebSocket and error text is written as text, and a value that cannot be converted does not hide the others. The page keeps the token in memory only (unless the browser's password manager is allowed to save it). After a lost connection it stops every automatic request that carries the token until Apply. The response carries `Cross-Origin-Opener-Policy: same-origin`. A line under the posture bar states the scope above.
+- Tests: `tests/test_operator_cockpit_smoke.py` and `tests/test_oath_freshness.py`, run by Gate 3, and `tests/test_operator_cockpit_browser.py`, run by the job `Operator cockpit browser (Playwright + Chromium)` on the exact pull-request head with a read-only token and pinned actions. That job uses the Chromium installed by the pinned Playwright, prints its version, and fails if a case is skipped or fewer than seven ran.
 
 ### Upgrading
 
 - Unset `TENIR_POLICY_PROFILE` or set it to `default`.
 - A non-browser client that calls the API by a name other than loopback needs that name in `TENIR_ALLOWED_HOSTS`.
-- A client that submits oaths must do so within the window, with a clock in step with the server.
+- A client that submits oaths must submit them within the window after the server signed them.
+- On a multi-node setup, each node must list the names its peers use to call it in `TENIR_ALLOWED_HOSTS`; otherwise the epoch check is refused with `400` and logged as an error.
+- Replace the `.env.example` secrets before the first start.
 
 ## [5.7.6] — 2026-11-20 — Single-host pilot line: the three 5.7.5 trust boundaries closed, #141 fixed
 

@@ -458,6 +458,11 @@ class DistributedLedger:
                 entry_type=entry.entry_type,
                 transition_to_mode=entry.transition_to_mode,
                 policy_version=entry.policy_version,
+                # create() and verify_full_chain hash these two fields too.
+                # Without them a ledger holding a signed transition could not
+                # be reloaded, so the server refused to restart.
+                override_signature=entry.override_signature,
+                override_operator=entry.override_operator,
                 override_nonce=getattr(entry, 'override_nonce', None),
             )
             if computed_hash != entry.entry_hash:
@@ -870,6 +875,14 @@ class ConsensusBroadcast:
             peer.is_healthy = True
             agreed = result.get("agrees", False)
             return bool(agreed)
+        except urllib.error.HTTPError as e:
+            peer.is_healthy = False
+            logger.error(
+                f"[R5-Crypto] Peer {peer.node_id} refused the epoch check with HTTP {e.code}. "
+                "A 400 'Host not allowed' means that peer does not list the name used here "
+                "in its TENIR_ALLOWED_HOSTS."
+            )
+            return Exception(f"HTTP {e.code}")
         except Exception as e:
             peer.is_healthy = False
             logger.warning(f"[R5-Crypto] Peer {peer.node_id} unreachable: {e}")
@@ -1014,7 +1027,6 @@ class KeyCeremony:
             logger.warning("[R5-Crypto] Replay attack detected: nonce already used.")
             return False
 
-        signed_at = _parse_oath_timestamp(timestamp)
         payload = f"{oath_text}|{epoch_id}|{operator_id}|{nonce}|{timestamp}"
         # surrogatepass and a byte comparison: client text that is not valid
         # UTF-8 or not ASCII makes the check fail, never raise (500).
@@ -1028,6 +1040,9 @@ class KeyCeremony:
             str(signature).encode("utf-8", "surrogatepass"), expected.encode("ascii")
         ):
             return False
+        # Parsed only after the signature matched: an unsigned timestamp is
+        # never interpreted.
+        signed_at = _parse_oath_timestamp(timestamp)
         if signed_at is None or not self._timestamp_is_fresh(signed_at):
             logger.warning("[R5-Crypto] Oath timestamp is missing, malformed, or outside the freshness window.")
             return False
@@ -1073,7 +1088,7 @@ def get_ledger(path: str = "ledger/tenir_ledger.jsonl") -> DistributedLedger:
 
 
 def _parse_oath_timestamp(timestamp: object) -> Optional[datetime]:
-    """Parse an oath timestamp as an aware UTC instant, or return None."""
+    """Parse an oath timestamp that carries an offset and return it in UTC, or None."""
     if not isinstance(timestamp, str):
         return None
     text = timestamp.strip()
@@ -1083,11 +1098,13 @@ def _parse_oath_timestamp(timestamp: object) -> Optional[datetime]:
         text = text[:-1] + "+00:00"
     try:
         parsed = datetime.fromisoformat(text)
-    except ValueError:
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        # A value at the edge of the datetime range with a non-zero offset
+        # overflows when moved to UTC.
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    return parsed.astimezone(timezone.utc)
 
 
 def _require_oath_limit(
