@@ -182,11 +182,38 @@ def _derive_vps_coords(s_score: float, ds_de: float, ces_state: str) -> Dict[str
 
 # ─── CONNECTION MANAGER ───────────────────────────────────────────────────────
 
+# A broadcast gives each client this many seconds to take a frame. A client
+# that has not taken it by then, or whose send fails, is removed from the hub
+# and closed in the background, so a client that stops reading cannot hold up
+# the other clients, the request that broadcasts, or a new connection.
+BROADCAST_SEND_TIMEOUT_SECONDS = 2.0
+# Closing a removed client is bounded the same way: a close that cannot be
+# sent either (the client still does not read) is abandoned after this delay.
+DROPPED_CLIENT_CLOSE_TIMEOUT_SECONDS = 2.0
+# 1011: the server ends the connection because of a condition it met.
+DROPPED_CLIENT_CLOSE_CODE = 1011
+
+
+async def _send_text(ws: WebSocket, frame: str) -> None:
+    await ws.send_text(frame)
+
+
+async def _close(ws: WebSocket) -> None:
+    await ws.close(code=DROPPED_CLIENT_CLOSE_CODE, reason="Client did not keep up")
+
+
+def _retrieve_outcome(task: "asyncio.Future") -> None:
+    """Mark a finished send or close as read, so asyncio does not log it."""
+    if not task.cancelled():
+        task.exception()
+
+
 class WebSocketHub:
     """
     Manages all active WebSocket connections.
     Implements fan-out broadcasting: one kernel event → all connected clients.
-    Thread-safe via asyncio locks.
+    The connection set is guarded by an asyncio lock that is never held
+    while a frame is sent.
     """
 
     def __init__(self):
@@ -194,6 +221,9 @@ class WebSocketHub:
         self._lock = asyncio.Lock()
         self._sequence = 0
         self._whale_threshold = 0.35   # s_score below which La Baleine is triggered
+        self.send_timeout = BROADCAST_SEND_TIMEOUT_SECONDS
+        self.close_timeout = DROPPED_CLIENT_CLOSE_TIMEOUT_SECONDS
+        self._closing: Set["asyncio.Task"] = set()
 
     @property
     def connection_count(self) -> int:
@@ -217,15 +247,63 @@ class WebSocketHub:
         logger.info(f"[R5-WS] Client disconnected. Total: {len(self._connections)}")
 
     async def broadcast(self, frame: str) -> None:
-        """Fan-out: send frame to all connected clients. Remove stale connections."""
+        """Fan-out: send frame to all connected clients. Remove stale connections.
+
+        The connections are copied under the lock and the frame is sent to
+        all of them at once, outside the lock. A client that has not taken
+        the frame within ``send_timeout`` seconds, or whose send fails, is
+        removed and closed in the background. The broadcast returns once
+        every send has finished or the timeout has passed, whichever is first.
+        Sends to one client start in the order the broadcasts were called.
+        """
         async with self._lock:
-            dead: Set[WebSocket] = set()
-            for ws in self._connections:
-                try:
-                    await ws.send_text(frame)
-                except Exception:
-                    dead.add(ws)
-            self._connections -= dead
+            targets = list(self._connections)
+        if not targets:
+            return
+        sends = {}
+        for ws in targets:
+            task = asyncio.ensure_future(_send_text(ws, frame))
+            task.add_done_callback(_retrieve_outcome)
+            sends[task] = ws
+        try:
+            done, pending = await asyncio.wait(set(sends), timeout=self.send_timeout)
+        except BaseException:
+            for task in sends:
+                task.cancel()
+            raise
+        # asyncio.wait does not wait for a cancelled send to unwind, so a
+        # send that ignores cancellation cannot hold the broadcast either.
+        for task in pending:
+            task.cancel()
+        dead = [sends[task] for task in pending]
+        dead += [sends[task] for task in done if task.cancelled() or task.exception() is not None]
+        if not dead:
+            return
+        async with self._lock:
+            # Two broadcasts can wait on the same client; only one removes it.
+            removed = [ws for ws in dead if ws in self._connections]
+            self._connections.difference_update(removed)
+        if not removed:
+            return
+        logger.warning(
+            f"[R5-WS] Removed {len(removed)} client(s) that did not take a frame within "
+            f"{self.send_timeout}s or failed. Total: {len(self._connections)}"
+        )
+        for ws in removed:
+            self._close_in_background(ws)
+
+    def _close_in_background(self, ws: WebSocket) -> None:
+        task = asyncio.ensure_future(self._close_dropped(ws))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
+    async def _close_dropped(self, ws: WebSocket) -> None:
+        """Close a removed client, giving up after ``close_timeout`` seconds."""
+        closing = asyncio.ensure_future(_close(ws))
+        closing.add_done_callback(_retrieve_outcome)
+        _, pending = await asyncio.wait({closing}, timeout=self.close_timeout)
+        for task in pending:
+            task.cancel()
 
     async def send_to(self, ws: WebSocket, frame: str) -> None:
         """Send frame to a specific client."""

@@ -43,10 +43,13 @@ services:
       neo4j:
         condition: service_healthy
         required: false   # middleware starts and degrades gracefully without Neo4j
+    # --no-proxy-headers: no proxy sits in front, so uvicorn does not take the
+    # client address or scheme from X-Forwarded-* headers a client sends.
     command: >
       uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app
         --host 0.0.0.0
         --port 8000
+        --no-proxy-headers
         --log-level info
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]

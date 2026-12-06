@@ -17,8 +17,14 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("fastapi")
-pytest.importorskip("httpx")
+if os.environ.get("TENIR_REQUIRE_R5") == "1":
+    # Gate 3 sets TENIR_REQUIRE_R5=1: a missing dependency fails the run
+    # instead of skipping this module while the gate stays green.
+    import fastapi  # noqa: F401
+    import httpx  # noqa: F401
+else:
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
 
 TOKEN = "cockpit-smoke-token-0123456789abcdef"
 OPERATOR = "operator-1"
@@ -644,3 +650,212 @@ def test_ping_still_works_whatever_its_payload(client):
             socket.send_text(frame)
             assert socket.receive_json()["type"] == "PONG"
 
+
+# ─── Round 3 of the review of #148 ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("n", ["0", "-1", "-3"])
+def test_ledger_recent_refuses_n_below_one(client, n):
+    # 0 returned the whole ledger and a negative n all but its first entries.
+    response = client.get(f"/api/v1/ledger/recent?n={n}", headers=_auth())
+    assert response.status_code == 422, response.text
+
+
+def test_ledger_recent_passes_n_and_clamps_it_to_200(client, monkeypatch):
+    # Guard: the cap was already there on 7170917. A value above it is
+    # clamped, not refused.
+    asked = []
+    monkeypatch.setattr(r5_server.get_ledger(), "get_recent_entries", lambda n: asked.append(n) or [])
+    for query in ("", "?n=1", "?n=200", "?n=201", "?n=500"):
+        response = client.get("/api/v1/ledger/recent" + query, headers=_auth())
+        assert response.status_code == 200, response.text
+    assert asked == [50, 1, 200, 200, 200]
+
+
+def test_cors_origins_setting_accepts_loopback_origins_as_a_browser_sends_them():
+    raw = " http://localhost:5173 , https://127.0.0.1:8443,http://[::1]:8000, http://localhost, http://localhost:5173 "
+    assert r5_server._parse_cors_origins(raw) == [
+        "http://localhost:5173",
+        "https://127.0.0.1:8443",
+        "http://[::1]:8000",
+        "http://localhost",
+    ]
+    assert r5_server._parse_cors_origins("") == []
+    assert r5_server._parse_cors_origins(" , ") == []
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "*",
+        "null",
+        "http://*.localhost",
+        "https://evil.example",
+        "http://127.0.0.1.evil.example:8000",
+        "http://10.0.0.5:8000",
+        "http://localhost:8000/",
+        "http://localhost:8000/path",
+        "http://localhost:8000?x=1",
+        "HTTP://LOCALHOST:8000",
+        "http://localhost:80",
+        "https://localhost:443",
+        "http://localhost:0",
+        "http://localhost:65536",
+        "http://localhost:08000",
+        "localhost:8000",
+        "ws://localhost:8000",
+        "file://",
+        "http://user@localhost:8000",
+        "http://[::1",
+        "http://::1:8000",
+        "http://localhost.:8000",
+        "http://localhost:8000,*",
+    ],
+)
+def test_cors_origins_setting_refuses_wildcards_public_names_and_other_spellings(raw):
+    with pytest.raises(RuntimeError, match="TENIR_CORS_ORIGINS"):
+        r5_server._parse_cors_origins(raw)
+
+
+def _run_server_code(tmp_path, env_updates, code):
+    """Run ``code`` in a fresh interpreter with the smoke environment plus ``env_updates``."""
+    import subprocess
+
+    env = dict(os.environ)
+    env.update(env_updates)
+    env["LEDGER_PATH"] = str(tmp_path / "ledger.jsonl")
+    env["PYTHONPATH"] = str(_R5_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    return subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_a_wildcard_cors_origin_refuses_to_start(tmp_path):
+    result = _run_server_code(
+        tmp_path, {"TENIR_CORS_ORIGINS": "*"}, "from r5_hardened.IRON_OMEGA_R5 import r5_server\n"
+    )
+    assert result.returncode != 0
+    assert "TENIR_CORS_ORIGINS takes loopback origins" in result.stderr
+
+
+def test_a_configured_loopback_cors_origin_is_still_allowed(tmp_path):
+    # Guard: the wiring to CORSMiddleware is unchanged by the validation.
+    code = (
+        "from fastapi.testclient import TestClient\n"
+        "from r5_hardened.IRON_OMEGA_R5 import r5_server\n"
+        "client = TestClient(r5_server.app, base_url='http://127.0.0.1:8000')\n"
+        "for origin in ('http://localhost:5173', 'https://evil.example'):\n"
+        "    r = client.options('/api/v1/state', headers={'Origin': origin,\n"
+        "        'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization'})\n"
+        "    print(origin, r.status_code, r.headers.get('access-control-allow-origin'))\n"
+    )
+    result = _run_server_code(tmp_path, {"TENIR_CORS_ORIGINS": "http://localhost:5173"}, code)
+    assert result.returncode == 0, result.stderr
+    assert "http://localhost:5173 200 http://localhost:5173" in result.stdout
+    assert "https://evil.example 400 None" in result.stdout
+
+
+def _env_example_value(name):
+    path = Path(__file__).resolve().parents[1] / ".env.example"
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith(name + "="):
+            return line.split("=", 1)[1]
+    raise AssertionError(f"{name} is not in .env.example")
+
+
+@pytest.mark.parametrize("spelling", ["as shipped", "upper case"])
+def test_the_published_neo4j_placeholder_refuses_to_start(tmp_path, spelling):
+    placeholder = _env_example_value("NEO4J_PASSWORD")
+    assert "replace-with" in placeholder
+    if spelling == "upper case":
+        placeholder = placeholder.upper()
+    code = (
+        "import asyncio\n"
+        "from r5_hardened.IRON_OMEGA_R5 import r5_server\n"
+        "async def main():\n"
+        "    async with r5_server.lifespan(r5_server.app):\n"
+        "        pass\n"
+        "asyncio.run(main())\n"
+    )
+    result = _run_server_code(tmp_path, {"NEO4J_PASSWORD": placeholder}, code)
+    assert result.returncode != 0
+    assert "NEO4J_PASSWORD still holds the .env.example placeholder" in result.stderr
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+_STATE_SET_BY_LIFESPAN = (
+    "api_token", "operator_id", "policy", "consensus", "kernel", "tenir_kernel", "ces", "mode", "tenant_id",
+)
+
+
+@pytest.mark.parametrize("history", ["signed transition", "observations only"])
+@pytest.mark.parametrize("same_mode", [False, True], ids=["TENIR_MODE differs", "TENIR_MODE equal"])
+def test_restart_takes_the_ledger_mode_and_logs_an_ignored_tenir_mode(client, tmp_path, monkeypatch, caplog, history, same_mode):
+    # Guard, not a counter-tested fix: the warning exists on 7170917.
+    import asyncio
+    import logging
+
+    ledger_module = sys.modules[r5_server.get_ledger.__module__]
+    path = tmp_path / "ledger.jsonl"
+    seeded = ledger_module.DistributedLedger(ledger_path=str(path))
+    if history == "signed transition":
+        seeded.append_control_transition(
+            transition="SHADOW_PASSIVE_TO_SHADOW_CRITICAL",
+            from_mode="SHADOW_PASSIVE",
+            to_mode="SHADOW_CRITICAL",
+            operator_id=OPERATOR,
+            reason="restart test",
+            policy_version="test",
+            override_signature="0" * 64,
+            override_operator=OPERATOR,
+            override_nonce="restart-test-nonce",
+        )
+        recorded, other = "SHADOW_CRITICAL", "SHADOW_PASSIVE"
+    else:
+        # A ledger of observations and no transition: the mode of the last
+        # observation still wins over TENIR_MODE.
+        asyncio.run(
+            seeded.append(
+                tenant_id="partner_a",
+                workflow_id="restart-test",
+                membrane_decision="ALLOW",
+                operating_mode="SHADOW_PASSIVE",
+                s_score=1.0,
+                ds_de=0.0,
+                ces_state="REST",
+                rationale="restart test",
+            )
+        )
+        recorded, other = "SHADOW_PASSIVE", "SHADOW_OFF"
+    configured = recorded if same_mode else other
+
+    # Start a second lifespan on a fresh ledger singleton, then put the
+    # module fixture's ledger, ceremony and app state back. (monkeypatch
+    # cannot restore State attributes: they are not in the instance dict.)
+    monkeypatch.setattr(ledger_module, "_ledger", None)
+    monkeypatch.setattr(ledger_module, "_ceremony", None)
+    monkeypatch.setenv("LEDGER_PATH", str(path))
+    monkeypatch.setenv("TENIR_MODE", configured)
+    caplog.set_level(logging.WARNING, logger="r5.server")
+    saved_state = {key: getattr(r5_server.app.state, key) for key in _STATE_SET_BY_LIFESPAN}
+
+    async def start():
+        async with r5_server.lifespan(r5_server.app):
+            return r5_server.app.state.mode
+
+    try:
+        mode = asyncio.run(start())
+    finally:
+        for key, value in saved_state.items():
+            setattr(r5_server.app.state, key, value)
+    warnings = [r.getMessage() for r in caplog.records if "recovered from the ledger" in r.getMessage()]
+    assert mode == recorded
+    if same_mode:
+        assert warnings == []
+    else:
+        assert warnings == [f"[R5] Mode {recorded} recovered from the ledger; TENIR_MODE={configured} is ignored."]

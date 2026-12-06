@@ -48,8 +48,9 @@ jobs:
         run: |
           # The summary below runs even when pytest fails, so a red run still
           # names the browser it used; the XML is uploaded with the screenshots.
+          # 15 cockpit cases and 1 VPS page case; the minimum below is their sum.
           set +e
-          python -m pytest tests/test_operator_cockpit_browser.py -q --tb=short --junitxml=cockpit-browser-artifacts/cockpit-browser.xml
+          python -m pytest tests/test_operator_cockpit_browser.py tests/test_vps_page_frames_stay_text.py -q --tb=short --junitxml=cockpit-browser-artifacts/cockpit-browser.xml
           rc=$?
           set -e
           python - << 'PY'
@@ -66,9 +67,9 @@ jobs:
               f"failures={failures} errors={errors} "
               f"browser={props.get('browser_under_test', 'unknown')}"
           )
-          if tests < 8 or skipped or failures or errors:
+          if tests < 16 or skipped or failures or errors:
               raise SystemExit(
-                  "browser suite must execute at least eight cases with zero skips"
+                  "browser suite must execute at least sixteen cases with zero skips"
               )
           PY
           exit $rc

@@ -412,6 +412,21 @@ select.inp {
   .adj-sliders { grid-template-columns:1fr 1fr; }
   .cgrid2 { grid-template-columns:1fr; }
 }
+
+/* Narrow screens (375 px phones): the header needs about 650 px on one row.
+   It becomes two rows, logo and stream status, then the three tabs across
+   the full width, so nothing is pushed off screen. Wider layouts are
+   unchanged. */
+@media(max-width:720px) {
+  .hdr { flex-wrap:wrap; height:auto; padding:0 12px; }
+  .logo { margin-right:12px; line-height:40px; }
+  .hdr-r { margin-left:auto; min-width:0; }
+  .ws-pill { min-width:0; }
+  #wsLbl { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tabs { order:3; flex:1 0 100%; height:44px; }
+  .tab { flex:1; justify-content:center; padding:0 8px; }
+  .adj-sliders { grid-template-columns:1fr; }
+}
 </style>
 </head>
 <body>
@@ -446,7 +461,7 @@ select.inp {
     <input type="password" class="tok-inp" id="jwtInp" placeholder="TENIR_API_TOKEN" style="width:190px;text-transform:none" autocomplete="off">
   </label>
   <button class="btn btn-ghost" id="btnApplyConn" type="button">APPLY</button>
-  <span class="conn-hint" id="connHint">Paste the local API token and operator id. The token stays in memory for this page only and is cleared on reload.</span>
+  <span class="conn-hint" id="connHint">Paste the local API token and operator id, then press Apply. The token stays in memory for this page only and is cleared on reload.</span>
 </div>
 
 <main class="main">
@@ -776,26 +791,55 @@ function defaultApiBase() {
   return '';
 }
 
+// The connection values in use. Only Apply (the button, or Enter in one of
+// the four connection fields) copies them from the fields, in applySession.
+// An edited field is not read by any request until the next Apply.
+const session = { api: '', ws: '', operator: '', token: '' };
+
+function readSessionFields() {
+  session.api = document.getElementById('apiBase').value;
+  session.ws = document.getElementById('wsBase').value;
+  session.operator = document.getElementById('opSession').value.trim();
+  session.token = document.getElementById('jwtInp').value.trim();
+}
+
 function apiBase() {
-  const typed = document.getElementById('apiBase').value;
-  const chosen = parseBase(typed, 'API') || defaultApiBase();
+  const chosen = parseBase(session.api, 'API') || defaultApiBase();
   if (!chosen) throw new Error('Set an API base on localhost or 127.0.0.1.');
   return chosen;
 }
 
 function wsBase() {
-  const typed = document.getElementById('wsBase').value;
-  const explicit = parseBase(typed, 'WS');
+  const explicit = parseBase(session.ws, 'WS');
   if (explicit) return explicit;
   const api = apiBase();
   return api.replace(/^http/i, 'ws');
 }
 
-const jwt = () => document.getElementById('jwtInp').value.trim();
-const operatorId = () => document.getElementById('opSession').value.trim();
+const jwt = () => session.token;
+const operatorId = () => session.operator;
 
 function urlCarriesToken() {
   return [...new URLSearchParams(location.search).keys()].some(k => /^(api_)?token$/i.test(k));
+}
+
+// The server accepts any TENIR_API_TOKEN of at least 32 characters. Spaces
+// and Latin-1 characters such as é authenticate the same way over HTTP (the
+// browser sends the header as Latin-1 bytes, the server reads them as
+// Latin-1 and compares UTF-8) and over the WebSocket (base64url of the UTF-8
+// bytes, see wsProtocol). Only what cannot reach the server is refused:
+// fetch throws on a code point above U+00FF, and the server's HTTP parser
+// (httptools, from uvicorn[standard]) answers 400 to a control character
+// other than tab. Leading and trailing whitespace is trimmed when Apply
+// reads the field (readSessionFields).
+function tokenCharError(token) {
+  if (/[^\x00-\xff]/.test(token)) {
+    return 'The API token contains a character above U+00FF (such as € or an emoji). A browser cannot send it in the Authorization header, so nothing is sent with this token. Spaces and Latin-1 characters such as é are accepted.';
+  }
+  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(token)) {
+    return 'The API token contains a control character (U+0000 to U+001F other than tab, or U+007F). The server\'s HTTP parser refuses it in a header, so nothing is sent with this token.';
+  }
+  return '';
 }
 
 function sessionError() {
@@ -805,8 +849,13 @@ function sessionError() {
     return 'Do not put the API token in the URL. Paste it into the Bearer field.';
   }
   if (st.halted) return st.halted;
-  if (!jwt()) return 'API token required. Paste TENIR_API_TOKEN (Bearer, at least 32 characters).';
-  if (!/^[\x21-\x7e]+$/.test(jwt())) return 'The API token must be printable ASCII without spaces. Paste TENIR_API_TOKEN again.';
+  if (!jwt()) {
+    return document.getElementById('jwtInp').value.trim()
+      ? 'Press Apply (or Enter in a connection field) to use the token in the Bearer field.'
+      : 'API token required. Paste TENIR_API_TOKEN (Bearer, at least 32 characters), then press Apply.';
+  }
+  const badChar = tokenCharError(jwt());
+  if (badChar) return badChar;
   if (!operatorId()) return 'Operator id required. It must match TENIR_OPERATOR_ID.';
   try { apiBase(); wsBase(); }
   catch (e) { return e.message; }
@@ -849,6 +898,12 @@ function detailText(detail) {
   return JSON.stringify(detail);
 }
 
+// Apply does not cancel a request already sent: the server may have
+// processed it (an adjudication is then in the ledger). Only its reply is
+// dropped, and the page says so.
+const STALE_REPLY = 'Reply ignored after a new Apply; the server may have processed the request.';
+const STALE_NO_REPLY = 'No reply came before a new Apply; the server may have processed the request.';
+
 async function call(method, path, body=null) {
   const blocked = sessionError();
   if (blocked) throw new Error(blocked);
@@ -859,12 +914,12 @@ async function call(method, path, body=null) {
   try { r = await fetch(apiBase() + path, opts); }
   catch (_) {
     if (gen === st.gen) haltLink('The R5 server did not answer.');
-    throw new Error(st.halted || 'Request cancelled by a new Apply.');
+    throw new Error(st.halted || STALE_NO_REPLY);
   }
   const parsed = await r.json().catch(() => ({ detail: r.statusText }));
   // A reply that arrives after a halt or a new Apply may come from another
   // process on this port, or answer an older session: it is not shown.
-  if (gen !== st.gen) throw new Error(st.halted || 'Request cancelled by a new Apply.');
+  if (gen !== st.gen) throw new Error(st.halted || STALE_REPLY);
   const d = (parsed && typeof parsed === 'object') ? parsed : { detail: parsed };
   if (!r.ok) {
     const msg = detailText(d.detail);
@@ -1259,6 +1314,7 @@ async function poll() {
     hint.textContent = urlNotice ? urlNotice + ' ' + blocked : blocked;
     return;
   }
+  const gen = st.gen;
   try {
     const d = await call('GET','/api/v1/state');
     if (st.halted) return;
@@ -1267,6 +1323,10 @@ async function poll() {
     const wsLive = st.ws && st.ws.readyState === WebSocket.OPEN;
     if (!wsLive) { pushPoint(d); addEvent(d, 'POLL'); }
   } catch (e) {
+    // The hint belongs to the current Apply: a poll started before it (or
+    // before a halt, which writes its own message) leaves it alone, so a
+    // late reply cannot replace, for example, the 401 guidance.
+    if (gen !== st.gen) return;
     hint.textContent = e.message;
   }
 }
@@ -1585,8 +1645,7 @@ function showBox(parent, kind, text) {
   parent.appendChild(box);
 }
 
-function syncOperatorFields() {
-  const op = operatorId();
+function syncOperatorFields(op = operatorId()) {
   if (!op) return;
   document.getElementById('oathOp').value = op;
   document.getElementById('tOp').value = op;
@@ -1632,10 +1691,11 @@ function loadSession() {
     urlNotice = 'The api and ws URL parameters are ignored. This cockpit talks only to the server that served the page.';
     document.getElementById('connHint').textContent = urlNotice;
   }
-  syncOperatorFields();
+  syncOperatorFields(document.getElementById('opSession').value.trim());
 }
 
 function applySession() {
+  readSessionFields();
   st.halted = '';
   st.gen++;
   st.wsDelay = 1200;
@@ -1645,10 +1705,18 @@ function applySession() {
   poll();
 }
 
+// Apply is the only step that starts a session: the Apply button, or Enter
+// in one of the four connection fields. Editing a field sends nothing and
+// changes nothing until then (readSessionFields). A field's change event used
+// to apply as well, so typing the token and clicking Apply applied twice: two
+// polls and two WebSocket handshakes carrying the token, whose replies could
+// arrive in either order. One explicit action gives one poll and one
+// handshake, and a lost connection resumes only on that action.
 document.getElementById('btnApplyConn').addEventListener('click', applySession);
 ['apiBase','wsBase','opSession','jwtInp'].forEach(id => {
-  document.getElementById(id).addEventListener('change', () => {
-    if (st.halted) { rememberSession(); return; }  // only Apply resumes
+  document.getElementById(id).addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
     applySession();
   });
 });

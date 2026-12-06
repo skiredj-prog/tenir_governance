@@ -9,13 +9,13 @@ Integrates all four R5 components into the V42CIron API:
   R5.4 Distributed Crypto → Merkle ledger with consensus broadcast
 
 Usage (loopback only — the cockpit is served from this same origin):
-  uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app --host 127.0.0.1 --port 8000
+  uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
   Then open http://127.0.0.1:8000/
 
 Environment variables:
   NEO4J_URI          bolt://localhost:7687
   NEO4J_USER         neo4j
-  NEO4J_PASSWORD     <required when enabling Neo4j>
+  NEO4J_PASSWORD     <required when enabling Neo4j; the .env.example placeholder refuses to start>
   NEO4J_DATABASE     tenir
   NEO4J_SEED         true  (seed partner_a/partner_b ontology on first run)
   OLLAMA_MODEL       tenir-nsl:latest  (or "grammar" for grammar-only mode)
@@ -25,6 +25,8 @@ Environment variables:
   PEER_NODES         https://node2:8443,https://node3:8443 (comma-separated; valid TLS certificates required;
                      each peer must list the name used to call it in its TENIR_ALLOWED_HOSTS)
   TENIR_ALLOWED_HOSTS  extra host names accepted in Host (comma-separated, no port; loopback is always accepted)
+  TENIR_CORS_ORIGINS   loopback origins allowed by CORS, as a browser sends them (comma-separated,
+                     e.g. http://localhost:5173); empty by default, anything else refuses to start
 """
 
 import os
@@ -44,7 +46,7 @@ from typing import Optional, List
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, WebSocket, HTTPException, Depends, Header
+from fastapi import FastAPI, WebSocket, HTTPException, Depends, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
@@ -107,6 +109,12 @@ async def lifespan(app: FastAPI):
     neo4j_pass = os.getenv("NEO4J_PASSWORD", "").strip()
     neo4j_db = os.getenv("NEO4J_DATABASE", "tenir")
     neo4j_seed = os.getenv("NEO4J_SEED", "false").lower() == "true"
+    # Checked before the try below, which turns any Neo4j error into a warning.
+    if neo4j_pass and _is_placeholder_secret(neo4j_pass):
+        raise RuntimeError(
+            "NEO4J_PASSWORD still holds the .env.example placeholder. "
+            "Generate a random password, or leave it empty to run without the graph."
+        )
 
     try:
         if not neo4j_pass:
@@ -266,6 +274,43 @@ def _parse_allowed_hosts(raw: str) -> frozenset[str]:
     return frozenset(names)
 
 
+# An origin exactly as a browser sends it in Origin, on a loopback name.
+_CORS_ORIGIN = re.compile(r"(https?)://(localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _parse_cors_origins(raw: str) -> list[str]:
+    """The comma-separated origins of ``TENIR_CORS_ORIGINS``, loopback only.
+
+    Each entry is written as a browser sends ``Origin``: ``http://`` or
+    ``https://``, then ``localhost``, ``127.0.0.1`` or ``[::1]``, then an
+    optional port that is not the scheme's default, in lower case, with no
+    path and no trailing slash. CORSMiddleware compares that text exactly,
+    so another spelling would never match. Such an entry, a wildcard or a
+    name that is not loopback stops the process instead of widening the
+    list. Empty (the default) allows no cross-origin caller.
+    """
+    origins: list[str] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        match = _CORS_ORIGIN.fullmatch(item)
+        valid = match is not None
+        if valid and match.group(3) is not None:
+            port = int(match.group(3))
+            valid = port <= 65535 and port != _DEFAULT_PORTS[match.group(1)]
+        if not valid:
+            raise RuntimeError(
+                "TENIR_CORS_ORIGINS takes loopback origins separated by commas, written as a browser "
+                "sends them: http:// or https://, then localhost, 127.0.0.1 or [::1], then an optional "
+                f"port, in lower case, without path, trailing slash or wildcard. Received {item!r}."
+            )
+        if item not in origins:
+            origins.append(item)
+    return origins
+
+
 class HostAllowlistMiddleware:
     """Refuse HTTP requests and WebSocket handshakes whose Host is not allowed.
 
@@ -315,7 +360,7 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
-cors_origins = [origin.strip() for origin in os.getenv("TENIR_CORS_ORIGINS", "").split(",") if origin.strip()]
+cors_origins = _parse_cors_origins(os.getenv("TENIR_CORS_ORIGINS", ""))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -914,10 +959,15 @@ async def verify_ledger():
     return ledger.verify_full_chain()
 
 
+# n below 1 is refused (422): 0 used to return the whole ledger and a
+# negative n all but its first entries. Above the cap, n is clamped to 200.
+LEDGER_RECENT_MAX = 200
+
+
 @app.get("/api/v1/ledger/recent", dependencies=[Depends(require_api_token)])
-async def get_recent_entries(n: int = 50):
+async def get_recent_entries(n: int = Query(50, ge=1)):
     ledger = get_ledger()
-    return ledger.get_recent_entries(min(n, 200))
+    return ledger.get_recent_entries(min(n, LEDGER_RECENT_MAX))
 
 
 @app.get("/api/v1/ledger/proof/{entry_id}", dependencies=[Depends(require_api_token)])
@@ -998,7 +1048,10 @@ async def health():
 @app.websocket("/ws/vps")
 async def vps_websocket(ws: WebSocket):
     """
-    Live WebSocket endpoint for the operator cockpit and the 3D VPS engine.
+    Live WebSocket endpoint for the operator cockpit. The 3D VPS page
+    (r5_websocket/vps_live/vps_r5_live.html) connects only when it is served
+    from a loopback origin and given the token: opened from disk, it sends
+    Origin null and the handshake is refused.
     Browsers authenticate with the ``bearer.b64url.<token>`` subprotocol
     because they cannot set an Authorization header on WebSocket.
     """

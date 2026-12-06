@@ -56,10 +56,11 @@ R5_IRON_OMEGA/
 ### 1. Prerequisites
 
 ```bash
-# Neo4j (local or Docker)
+# Neo4j (local or Docker), published on loopback only, with a generated password
+export NEO4J_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(16))')"
 docker run -d --name neo4j-tenir \
-  -p 7474:7474 -p 7687:7687 \
-  -e NEO4J_AUTH=neo4j/tenir_password \
+  -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
+  -e NEO4J_AUTH="neo4j/$NEO4J_PASSWORD" \
   neo4j:5.17
 
 # Ollama (for LLM inference, optional)
@@ -79,7 +80,7 @@ pip install -r requirements_r5.txt
 ```bash
 export NEO4J_URI=bolt://localhost:7687
 export NEO4J_USER=neo4j
-export NEO4J_PASSWORD=tenir_password
+# NEO4J_PASSWORD is the one exported in step 1 (same shell). Leave it unset to run without the graph.
 export NEO4J_DATABASE=tenir
 export NEO4J_SEED=true          # Seed partner_a/partner_b ontology on first run
 export OLLAMA_MODEL=grammar     # Use "grammar" until fine-tune is done
@@ -93,10 +94,11 @@ export PEER_NODES=              # Leave empty for single-node mode
 ### 4. Run
 
 ```bash
-uvicorn r5_server:app --host 127.0.0.1 --port 8000
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 Bind to loopback. The server answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, plus the names listed in `TENIR_ALLOWED_HOSTS`.
+`--no-proxy-headers` stops uvicorn from taking the client address and scheme from `X-Forwarded-For` and `X-Forwarded-Proto`, which any local client can set: no proxy sits in front of this server.
 
 ### 5. Operator cockpit and VPS engine
 
@@ -220,19 +222,20 @@ deterministically. No GPU, no Ollama, no network required.
 # Each node accepts only the Host names it knows: list the names peers use to call it.
 # Without them, the epoch check gets 400 'Host not allowed' and is logged as an error.
 # Multi-node stays restricted to development and test while FM-20 is open.
+# --no-proxy-headers: the access log keeps the address that connected, not one a client claims.
 export TENIR_ALLOWED_HOSTS=node1
 export PEER_NODES=https://node2:8443,https://node3:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+uvicorn r5_server:app --host 0.0.0.0 --port 8000 --no-proxy-headers
 
 # Node 2
 export TENIR_ALLOWED_HOSTS=node2
 export PEER_NODES=https://node1:8443,https://node3:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+uvicorn r5_server:app --host 0.0.0.0 --port 8000 --no-proxy-headers
 
 # Node 3
 export TENIR_ALLOWED_HOSTS=node3
 export PEER_NODES=https://node1:8443,https://node2:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+uvicorn r5_server:app --host 0.0.0.0 --port 8000 --no-proxy-headers
 ```
 
 When an epoch (100 entries) is sealed, all nodes automatically broadcast

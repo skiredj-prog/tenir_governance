@@ -93,11 +93,11 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def _launch(port: int, ledger: Path) -> subprocess.Popen:
+def _launch(port: int, ledger: Path, token: str = TOKEN) -> subprocess.Popen:
     env = os.environ.copy()
     env.update(
         {
-            "TENIR_API_TOKEN": TOKEN,
+            "TENIR_API_TOKEN": token,
             "TENIR_OPERATOR_ID": OPERATOR,
             "OATH_SECRET": SECRET,
             "TENIR_MODE": "SHADOW_PASSIVE",
@@ -601,3 +601,296 @@ def test_without_a_live_stream_nothing_is_polled_with_the_token(browser, tmp_pat
             listener.close()
     assert listener.requests == []
 
+
+
+# A token the server accepts (at least 32 characters) with inner spaces and a
+# Latin-1 letter. fetch sends the header as Latin-1 bytes and the WebSocket
+# carries base64url of the UTF-8 bytes; both reach the same comparison.
+SPACED_TOKEN = "cockpit token with spaces and é 0123456789abcdef"
+WRONG_TOKEN = "wrong-token-wrong-token-wrong-token"
+
+
+def _wait_until(page, condition, timeout: float = 10.0) -> None:
+    """Let Playwright dispatch route handlers until condition() holds."""
+    deadline = time.time() + timeout
+    while not condition():
+        if time.time() > deadline:
+            raise AssertionError("condition not met in time")
+        page.wait_for_timeout(50)
+
+
+def _entry_count(page, origin: str) -> int:
+    response = page.request.get(origin + "/api/v1/state", headers={"Authorization": "Bearer " + TOKEN})
+    assert response.ok
+    return response.json()["entry_count"]
+
+
+def test_a_token_with_spaces_and_latin1_letters_connects(browser, tmp_path):
+    port = _free_port()
+    process = _launch(port, tmp_path / "ledger.jsonl", token=SPACED_TOKEN)
+    origin = f"http://127.0.0.1:{port}"
+    try:
+        page = browser.new_page(viewport={"width": 1440, "height": 1100})
+        page.set_default_timeout(15000)
+        page.goto(origin + "/", wait_until="domcontentloaded")
+        _connect(page, token=SPACED_TOKEN)
+        page.wait_for_function(
+            "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+        )
+        page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+        page.click("#adjBtn")
+        page.wait_for_function("() => document.getElementById('adjBadge').textContent.length > 0")
+        assert "SHADOW_PASSIVE" in page.locator("#adjDetail").inner_text()
+        assert page.locator("#adjDetail .err-box").count() == 0
+        page.close()
+    finally:
+        _stop(process)
+
+
+def test_a_token_the_page_cannot_send_is_refused_before_any_request(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+    sent: list[str] = []
+    page.on("request", lambda request: sent.append(request.url) if "/api/" in request.url else None)
+    page.on("websocket", lambda ws: sent.append(ws.url))
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    page.fill("#opSession", OPERATOR)
+    cases = (
+        ("cockpit-token-€-0123456789abcdef0123456789", "above U+00FF"),
+        ("cockpit-token-\U0001F600-0123456789abcdef012345", "above U+00FF"),
+        ("cockpit-token-\x01-0123456789abcdef0123456789", "control character"),
+        ("cockpit-token-\x7f-0123456789abcdef0123456789", "control character"),
+    )
+    for token, reason in cases:
+        # Set as a paste would; typing cannot enter every character.
+        page.evaluate("(value) => { document.getElementById('jwtInp').value = value; }", token)
+        page.click("#btnApplyConn")
+        page.wait_for_function(
+            "(reason) => document.getElementById('connHint').textContent.includes(reason)", arg=reason
+        )
+        hint = page.locator("#connHint").inner_text()
+        assert "nothing is sent" in hint
+        assert "again" not in hint  # it says what is wrong, not to paste the same token again
+        assert token not in hint
+        assert page.locator("#wsLbl").inner_text() == "token required"
+    page.wait_for_timeout(1000)
+    assert sent == []
+    page.close()
+
+
+def test_a_reply_held_across_apply_is_ignored_and_the_entry_stays_in_the_ledger(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    _connect(page)
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+    held = []
+
+    def hold(route):
+        # The server receives and records the adjudication now; only its
+        # reply to the page is held until after the next Apply.
+        held.append((route, route.fetch()))
+
+    page.route("**/api/v1/adjudicate", hold)
+    before = _entry_count(page, cockpit_origin)
+    page.click("#adjBtn")
+    _wait_until(page, lambda: held)
+    page.click("#btnApplyConn")
+    route, response = held[0]
+    route.fulfill(response=response)
+    page.wait_for_function("() => document.getElementById('adjDetail').innerText.length > 0")
+    detail = page.locator("#adjDetail").inner_text()
+    assert "Reply ignored after a new Apply" in detail
+    assert "may have processed the request" in detail
+    assert "cancelled" not in detail
+    assert _entry_count(page, cockpit_origin) == before + 1
+    page.unroute("**/api/v1/adjudicate")
+    page.close()
+
+
+def test_a_stale_poll_reply_does_not_replace_the_connection_hint(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+    held = []
+
+    def hold_first(route):
+        if not held:
+            held.append(route)  # answered only after the next Apply
+        else:
+            route.continue_()
+
+    page.route("**/api/v1/state", hold_first)
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    _connect(page, token=WRONG_TOKEN)
+    _wait_until(page, lambda: held)
+    page.click("#btnApplyConn")
+    page.wait_for_function("() => document.getElementById('connHint').textContent.includes('401')")
+    page.wait_for_function("() => document.getElementById('wsLbl').textContent === 'refused'")
+    held[0].continue_()
+    page.wait_for_timeout(1500)
+    hint = page.locator("#connHint").inner_text()
+    assert hint.startswith("401 — Bearer token required"), hint
+    page.unroute("**/api/v1/state")
+    page.close()
+
+
+# The page polls every 5 seconds while the stream is open. This case counts
+# what one Apply sends, so the init script keeps that timer from starting.
+_NO_AUTOMATIC_POLL = """(() => {
+  const original = window.setInterval;
+  window.setInterval = function (fn, ms, ...rest) {
+    return ms === 5000 ? 0 : original.call(window, fn, ms, ...rest);
+  };
+})();"""
+
+
+def test_one_apply_sends_one_poll_and_one_handshake(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+    page.add_init_script(_NO_AUTOMATIC_POLL)
+    polls: list[str] = []
+    handshakes: list[str] = []
+    page.on("request", lambda request: polls.append(request.url) if "/api/v1/state" in request.url else None)
+    page.on("websocket", lambda ws: handshakes.append(ws.url))
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+
+    def live_and_settled():
+        page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+        page.wait_for_function(
+            "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+        )
+        page.wait_for_timeout(1000)
+
+    # As a person does it: type into the fields, then click Apply. Leaving a
+    # field fires its change event; that must not apply on its own.
+    page.click("#opSession")
+    page.keyboard.type(OPERATOR)
+    page.click("#jwtInp")
+    page.keyboard.type(TOKEN)
+    page.click("#btnApplyConn")
+    live_and_settled()
+    assert (len(polls), len(handshakes)) == (1, 1)
+
+    # Editing a field and leaving it sends nothing.
+    page.click("#opSession")
+    page.keyboard.press("End")
+    page.keyboard.type("x")
+    page.keyboard.press("Backspace")
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(1000)
+    assert (len(polls), len(handshakes)) == (1, 1)
+
+    # Keyboard users apply with Enter in a connection field.
+    page.click("#jwtInp")
+    page.keyboard.press("Enter")
+    live_and_settled()
+    assert (len(polls), len(handshakes)) == (2, 2)
+    page.close()
+
+
+def test_an_object_valued_trajectory_field_hides_no_later_event(cockpit_origin, browser):
+    hostile = {"toString": 1, "valueOf": 1}
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+
+    def frame(marker, value):
+        return json.dumps({
+            "type": "TRAJECTORY_UPDATE",
+            "payload": {
+                "s_score": value,
+                "pressure": value,
+                "velocity": value,
+                "capacity": value,
+                "ds_de": 0.0,
+                "d2s_de2": 0.0,
+                "ces_state": "REST",
+                "membrane_decision": marker,
+                "operating_mode": "SHADOW_PASSIVE",
+            },
+        })
+
+    def socket(ws):
+        ws.send(frame("frame-before", 1.1))
+        ws.send(frame("frame-hostile", hostile))
+        ws.send(frame("frame-after", 1.2))
+
+    page.route_web_socket("**/ws/vps", socket)
+    page.route(
+        "**/api/v1/state",
+        lambda route: route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=json.dumps({"mode": "SHADOW_PASSIVE", "s_score": hostile, "pressure": hostile, "capacity": hostile}),
+        ),
+    )
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    _connect(page)
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    page.wait_for_function("() => document.getElementById('estream').innerText.includes('frame-after')")
+    stream = page.locator("#estream").inner_text()
+    assert "frame-before" in stream and "frame-hostile" in stream
+    page.unroute("**/api/v1/state")
+    page.click("#adjBtn")
+    page.wait_for_function("() => document.getElementById('adjBadge').textContent.length > 0")
+    page.wait_for_function("() => document.getElementById('adjDetail').innerText.startsWith('S=')")
+    assert page.locator("#adjDetail .err-box").count() == 0
+    page.close()
+
+
+def test_the_header_fits_a_375_px_screen_and_keeps_one_row_at_1280(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 375, "height": 812})
+    page.set_default_timeout(15000)
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    _connect(page)
+    page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+    overflow = "() => document.scrollingElement.scrollWidth - window.innerWidth"
+    controls = (
+        ".tab[data-tab='cockpit']",
+        ".tab[data-tab='forensics']",
+        ".tab[data-tab='ceremony']",
+        "#wsDot",
+        "#wsLbl",
+        "#apiBase",
+        "#wsBase",
+        "#opSession",
+        "#jwtInp",
+        "#btnApplyConn",
+    )
+    for tab in ("forensics", "ceremony", "cockpit"):
+        page.click(f".tab[data-tab='{tab}']")
+        assert page.locator(f"#tab-{tab}").is_visible()
+        assert page.evaluate(overflow) <= 0
+        page.evaluate("() => window.scrollTo(0, 0)")
+        for selector in controls:
+            box = page.locator(selector).bounding_box()
+            assert box is not None and box["width"] > 0, selector
+            assert box["x"] >= 0 and box["x"] + box["width"] <= 375 + 0.5, (selector, box)
+            hit = page.evaluate(
+                """(selector) => {
+                    const el = document.querySelector(selector);
+                    const r = el.getBoundingClientRect();
+                    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                    return el === top || el.contains(top);
+                }""",
+                selector,
+            )
+            assert hit, selector
+    label = page.locator("#wsLbl")
+    assert label.inner_text() == cockpit_origin.split("://", 1)[1] + "/ws/vps"
+    assert label.evaluate("(el) => el.scrollWidth <= el.clientWidth")  # not cut off
+    _shot(page, "pr148_header_375.png")
+
+    page.set_viewport_size({"width": 1280, "height": 900})
+    header = page.locator(".hdr").bounding_box()
+    assert header is not None and header["height"] == 44
+    for selector in (".logo", ".tabs", ".hdr-r"):
+        box = page.locator(selector).bounding_box()
+        assert box is not None and box["y"] >= header["y"] and box["y"] + box["height"] <= header["y"] + 44, selector
+    assert page.evaluate(overflow) <= 0
+    _shot(page, "pr148_header_1280.png")
+    page.close()

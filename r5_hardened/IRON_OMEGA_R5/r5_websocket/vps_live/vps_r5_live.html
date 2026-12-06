@@ -524,8 +524,16 @@ function addFrameEntry(type, detail) {
   const s = document.getElementById('frame-stream');
   const d = document.createElement('div');
   d.className = 'frame-entry';
-  d.innerHTML = `<div class="frame-type ft-${type}">${type}</div>
-                 <div class="frame-detail">${detail}</div>`;
+  // Frame fields come from the server and from any token holder (an
+  // OPERATOR_NOTE, the case_id of an adjudication). They are written as
+  // text, never parsed as HTML.
+  const typeEl = document.createElement('div');
+  typeEl.className = 'frame-type ft-' + type;
+  typeEl.textContent = type;
+  const detailEl = document.createElement('div');
+  detailEl.className = 'frame-detail';
+  detailEl.textContent = detail;
+  d.append(typeEl, detailEl);
   s.appendChild(d);
   if (s.children.length > 40) s.removeChild(s.firstChild);
   s.scrollTop = s.scrollHeight;
