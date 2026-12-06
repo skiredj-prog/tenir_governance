@@ -791,7 +791,94 @@ def test_one_apply_sends_one_poll_and_one_handshake(cockpit_origin, browser):
     page.close()
 
 
+def test_emptying_the_bearer_field_stops_every_request_that_carries_the_token(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+    sent: list[tuple[float, str]] = []
+    page.on("request", lambda request: sent.append((time.time(), request.url)) if "/api/" in request.url else None)
+    page.on("websocket", lambda ws: sent.append((time.time(), ws.url)))
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    _connect(page)
+    page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    # A token edited to another value still waits for Apply.
+    page.click("#jwtInp")
+    page.keyboard.press("End")
+    page.keyboard.type("x")
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => st.ws !== null && st.ws.readyState === WebSocket.OPEN")
+    # Select all and type a space: the field is empty once trimmed.
+    page.keyboard.press("Control+A")
+    page.keyboard.type(" ")
+    cleared = time.time()
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent === 'API token cleared. Paste it and press Apply.'"
+    )
+    assert page.evaluate("() => st.ws === null && session.token === ''")
+    assert page.locator("#wsLbl").inner_text() == "token required"
+    assert "live" not in (page.get_attribute("#wsDot", "class") or "")
+    page.wait_for_timeout(11000)  # two poll periods
+    assert [url for at, url in sent if at > cleared] == []
+    assert page.locator("#connHint").inner_text() == "API token cleared. Paste it and press Apply."
+    page.close()
+
+
+def test_a_held_enter_applies_once(cockpit_origin, browser):
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+    page.add_init_script(_NO_AUTOMATIC_POLL)
+    polls: list[str] = []
+    handshakes: list[str] = []
+    page.on("request", lambda request: polls.append(request.url) if "/api/v1/state" in request.url else None)
+    page.on("websocket", lambda ws: handshakes.append(ws.url))
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    page.fill("#opSession", OPERATOR)
+    page.fill("#jwtInp", TOKEN)
+    page.evaluate(
+        """() => {
+            window.__enter = [];
+            document.getElementById('jwtInp').addEventListener('keydown', (event) => {
+                window.__enter.push([event.repeat, event.keyCode]);
+            }, true);
+        }"""
+    )
+    page.focus("#jwtInp")
+    page.keyboard.down("Enter")
+    page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    # Held down, the key repeats its keydown with repeat set.
+    for _ in range(5):
+        page.keyboard.down("Enter")
+    page.keyboard.up("Enter")
+    # The same as synthetic events, and the keydown Safari sends when Enter
+    # confirms an IME composition (keyCode 229).
+    page.evaluate(
+        """() => {
+            const field = document.getElementById('jwtInp');
+            for (let i = 0; i < 5; i++) {
+                field.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', repeat: true, bubbles: true, cancelable: true}));
+            }
+            const ime = new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true});
+            Object.defineProperty(ime, 'keyCode', {get: () => 229});
+            field.dispatchEvent(ime);
+        }"""
+    )
+    page.wait_for_timeout(1500)
+    seen = page.evaluate("() => window.__enter")
+    assert seen[0][0] is False and len(seen) == 12
+    assert all(repeat for repeat, _ in seen[1:11]) and seen[11] == [False, 229]
+    assert (len(polls), len(handshakes)) == (1, 1)
+    assert page.locator("#wsDot").get_attribute("class") == "ws-dot live"
+    page.close()
+
+
 def test_an_object_valued_trajectory_field_hides_no_later_event(cockpit_origin, browser):
+    # Guard: the defect was fixed in 7170917, so this passes there; it fails
+    # on 63264bc (no frame-after in the stream).
     hostile = {"toString": 1, "valueOf": 1}
     page = browser.new_page(viewport={"width": 1440, "height": 1100})
     page.set_default_timeout(15000)

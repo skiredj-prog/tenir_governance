@@ -44,8 +44,7 @@ R5_IRON_OMEGA/
 │       └── distributed_ledger.py   # Merkle tree, hash chain, peer consensus, KeyCeremony
 │
 ├── r5_server.py                    # Unified FastAPI server (replaces api/server.py)
-├── tests/
-│   └── test_r5_all.py              # Full test suite (56 tests)
+├── test_r5_all.py                  # R5 test suite (55 tests)
 └── requirements_r5.txt
 ```
 
@@ -72,7 +71,9 @@ curl -fsSL https://ollama.com/install.sh | sh
 ### 2. Install
 
 ```bash
-pip install -r requirements_r5.txt
+# From the repository root. The repository package provides tenir_kernel and
+# tenir_governance, which the server imports; requirements_r5.txt does not install it.
+python -m pip install -e '.[r5,test]'
 ```
 
 ### 3. Environment
@@ -80,7 +81,8 @@ pip install -r requirements_r5.txt
 ```bash
 export NEO4J_URI=bolt://localhost:7687
 export NEO4J_USER=neo4j
-# NEO4J_PASSWORD is the one exported in step 1 (same shell). Leave it unset to run without the graph.
+# NEO4J_PASSWORD comes from step 1 (same shell). To run without the graph, skip the
+# Neo4j container of step 1 and run: unset NEO4J_PASSWORD
 export NEO4J_DATABASE=tenir
 export NEO4J_SEED=true          # Seed partner_a/partner_b ontology on first run
 export OLLAMA_MODEL=grammar     # Use "grammar" until fine-tune is done
@@ -94,6 +96,9 @@ export PEER_NODES=              # Leave empty for single-node mode
 ### 4. Run
 
 ```bash
+# From the repository root, in the shell of step 3. uvicorn imports r5_server
+# and its packages from this directory.
+cd r5_hardened/IRON_OMEGA_R5
 uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
@@ -120,11 +125,11 @@ curl -X POST http://127.0.0.1:8000/api/v1/adjudicate \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "Accelerate the partner_b-H2-2026 R&D project urgently due to budget risk"}'
 
-# Strict JSON (legacy V42CIron format)
+# Canonical TENIR 2.0 runtime_object (the only form ENFORCE accepts), run from the repository root
 curl -X POST http://127.0.0.1:8000/api/v1/adjudicate \
   -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"raw_input": "{\"workflow_id\":\"WF-001\",\"workflow_type\":\"rnd\",\"pressure\":0.8,\"velocity\":0.7,\"capacity\":0.6,\"option_space\":0.4,\"source_ref\":\"erp\",\"actor_ref\":\"op-01\"}"}'
+  -d "{\"runtime_object\": $(cat tenir_kernel/examples/quickstart_runtime_object.json)}"
 ```
 
 ### `POST /api/v1/oath/sign`
@@ -223,6 +228,7 @@ deterministically. No GPU, no Ollama, no network required.
 # Without them, the epoch check gets 400 'Host not allowed' and is logged as an error.
 # Multi-node stays restricted to development and test while FM-20 is open.
 # --no-proxy-headers: the access log keeps the address that connected, not one a client claims.
+# Run each node from r5_hardened/IRON_OMEGA_R5, as in step 4.
 export TENIR_ALLOWED_HOSTS=node1
 export PEER_NODES=https://node2:8443,https://node3:8443
 uvicorn r5_server:app --host 0.0.0.0 --port 8000 --no-proxy-headers
@@ -246,10 +252,12 @@ the Merkle root to peers. A disagreement is logged as `CONSENSUS FAILURE`; it do
 ## Running Tests
 
 ```bash
-python -m pytest tests/test_r5_all.py -v
+# From r5_hardened/IRON_OMEGA_R5, as in step 4, after step 2.
+# `python -m pytest` (not `pytest`) puts this directory on the import path.
+python -m pytest test_r5_all.py -v
 ```
 
-Expected: **56 tests passing**
+Expected: **55 tests passing**
 
 ---
 

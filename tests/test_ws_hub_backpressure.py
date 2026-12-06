@@ -4,8 +4,12 @@ The hub used to hold its lock while it sent a frame to every client in
 turn. One client that stopped reading blocked that send, every later
 broadcast (so /api/v1/adjudicate and /api/v1/transition, which await a
 broadcast) and every new connection. These tests drive the hub with fake
-sockets: one whose send never returns, one whose send fails, and healthy
-ones. They need no server and no network.
+sockets: one whose send never returns, one whose send fails, one that models
+uvicorn's socket for a client that stops reading (BufferedSocket), and
+healthy ones. They need no server and no network.
+
+The behaviour on a real uvicorn server is not run here: a manual script with
+a raw client that stops reading shows it (see the CHANGELOG).
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ R5_ROOT = Path(__file__).resolve().parents[1] / "r5_hardened" / "IRON_OMEGA_R5"
 sys.path.insert(0, str(R5_ROOT))
 try:
     from r5_websocket.hub import ws_hub
-    from r5_websocket.hub.ws_hub import WebSocketHub, build_frame
+    from r5_websocket.hub.ws_hub import WebSocketHub, build_frame, handle_client
 finally:
     sys.path.remove(str(R5_ROOT))
 
@@ -31,10 +35,9 @@ MARGIN = 0.75
 class FakeSocket:
     """Records frames. ``stall_from`` and ``fail_from`` count sends, from 0."""
 
-    def __init__(self, stall_from=None, fail_from=None, stall_close=False, ignore_cancel=0.0):
+    def __init__(self, stall_from=None, fail_from=None, ignore_cancel=0.0):
         self.stall_from = stall_from
         self.fail_from = fail_from
-        self.stall_close = stall_close
         self.ignore_cancel = ignore_cancel
         self.send_calls = 0
         self.received = []
@@ -63,12 +66,89 @@ class FakeSocket:
 
     async def close(self, code=1000, reason=None):
         self.closed.append(code)
-        if self.stall_close:
-            await asyncio.Event().wait()
+
+
+class BufferedSocket(FakeSocket):
+    """uvicorn's socket (websockets-sansio) for a client that stops reading.
+
+    After ``pause()`` the socket buffers are full: every send, and the close,
+    waits until the client reads again (``resume()``), as uvicorn's send
+    awaits its ``writable`` event before it writes anything. So a close that
+    is cancelled while it waits writes no close frame. ``lose()`` is the
+    connection going away: uvicorn sets ``writable``, the waiting send or
+    close fails, and ``receive`` returns a disconnect.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.writable = asyncio.Event()
+        self.writable.set()
+        self.lost = False
+        self.close_written = []
+        self.close_cancelled = False
+        self.inbox = asyncio.Queue()
+        self.receive_calls = 0
+        self.receive_cancelled = False
+
+    def pause(self):
+        self.writable.clear()
+
+    def resume(self):
+        self.writable.set()
+
+    def lose(self):
+        self.lost = True
+        self.inbox.put_nowait({"type": "websocket.disconnect", "code": 1006})
+        self.writable.set()
+
+    async def send_text(self, text):
+        self.send_calls += 1
+        await self.writable.wait()
+        if self.lost:
+            raise ConnectionResetError("peer went away")
+        self.received.append(text)
+
+    async def close(self, code=1000, reason=None):
+        self.closed.append(code)
+        try:
+            await self.writable.wait()
+        except asyncio.CancelledError:
+            self.close_cancelled = True
+            raise
+        if self.lost:
+            raise ConnectionResetError("peer went away")
+        self.close_written.append(code)
+
+    async def receive(self):
+        self.receive_calls += 1
+        try:
+            return await self.inbox.get()
+        except asyncio.CancelledError:
+            self.receive_cancelled = True
+            raise
+
+
+def _text(frame):
+    return {"type": "websocket.receive", "text": json.dumps(frame)}
+
+
+def _types(socket):
+    return [json.loads(text)["type"] for text in socket.received]
+
+
+def _other_tasks():
+    return [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
 
 
 def _frame(sequence):
     return build_frame("TEST", {"n": sequence}, sequence)
+
+
+# 6154fe8 abandoned the close of a dropped client after hub.close_timeout
+# seconds. The hub no longer has that attribute; the cases that check the
+# close is not abandoned still set it short, so that they fail on 6154fe8
+# instead of waiting out its 2 second default.
+OLD_CLOSE_TIMEOUT = 0.2
 
 
 async def _hub_with(*sockets, send_timeout=None, close_timeout=None):
@@ -152,25 +232,130 @@ def test_a_new_client_connects_while_a_broadcast_waits_on_a_stalled_client():
     assert hub.connection_count == 2
 
 
-def test_a_dropped_client_whose_close_also_stalls_is_closed_in_the_background():
+def test_a_dropped_client_whose_close_also_stalls_gets_it_once_it_reads_again():
+    # On uvicorn the close waits for the same full buffer as the frames. The
+    # hub used to cancel it after 2 seconds, so a client that read again
+    # later never got a close frame and stayed connected with no frames.
     async def scenario():
-        stalled = FakeSocket(stall_from=1, stall_close=True)
-        healthy = FakeSocket()
-        hub = await _hub_with(stalled, healthy, send_timeout=0.2, close_timeout=0.2)
+        stalled, healthy = BufferedSocket(), FakeSocket()
+        hub = await _hub_with(stalled, healthy, send_timeout=0.2, close_timeout=OLD_CLOSE_TIMEOUT)
+        stalled.pause()
         started = time.monotonic()
         await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
         returned_after = time.monotonic() - started
+        await asyncio.sleep(OLD_CLOSE_TIMEOUT + 0.4)
+        waiting = (list(stalled.closed), stalled.close_cancelled, len(hub._closing))
+        stalled.resume()  # the client reads again, long after the drop
         await asyncio.sleep(0.05)
-        close_started = list(stalled.closed)
-        # The background close gives up after close_timeout.
-        await asyncio.sleep(0.2 + MARGIN)
-        pending = [task for task in asyncio.all_tasks() if task is not asyncio.current_task()]
-        return returned_after, close_started, pending, hub
+        return returned_after, waiting, stalled, hub, _other_tasks()
 
-    returned_after, close_started, pending, hub = asyncio.run(scenario())
+    returned_after, waiting, stalled, hub, pending = asyncio.run(scenario())
     assert returned_after < 0.2 + MARGIN
-    assert close_started == [ws_hub.DROPPED_CLIENT_CLOSE_CODE] == [1011]
+    assert waiting == ([ws_hub.DROPPED_CLIENT_CLOSE_CODE], False, 1)
+    assert ws_hub.DROPPED_CLIENT_CLOSE_CODE == 1011
+    assert stalled.close_written == [1011]
+    assert hub._closing == set()
     assert pending == []
+    assert hub.connection_count == 1
+
+
+def test_the_close_of_a_client_that_never_reads_again_ends_with_its_connection():
+    # Guard: 6154fe8 cancelled the close, so nothing was left over there
+    # either. The close is no longer cancelled; this checks that it, and the
+    # client's handler, end when the connection does, and hold nobody else.
+    async def scenario():
+        stalled, healthy = BufferedSocket(), FakeSocket()
+        hub = await _hub_with(healthy, send_timeout=0.2)
+        handler = asyncio.ensure_future(handle_client(stalled, hub))
+        while hub.connection_count < 2:
+            await asyncio.sleep(0.01)
+        stalled.pause()
+        await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
+        started = time.monotonic()
+        await asyncio.wait_for(hub.broadcast(_frame(2)), timeout=0.2)
+        second = time.monotonic() - started
+        await asyncio.sleep(0.3)
+        stalled.lose()  # the client goes away without reading again
+        await asyncio.wait_for(handler, timeout=MARGIN)
+        await asyncio.sleep(0.05)
+        return second, stalled, healthy, hub, _other_tasks()
+
+    second, stalled, healthy, hub, pending = asyncio.run(scenario())
+    assert second < 0.1
+    assert _types(healthy) == ["CONNECTED", "TEST", "TEST"]
+    assert stalled.closed == [1011] and stalled.close_written == []
+    assert hub._closing == set()
+    assert pending == []
+    assert hub.connection_count == 1
+
+
+def test_a_dropped_client_is_no_longer_handled():
+    # A dropped client used to stay in its receive loop: what it sent after
+    # the drop was still handled, and its OPERATOR_NOTE reached every client.
+    async def scenario():
+        dropped, healthy = BufferedSocket(), FakeSocket()
+        hub = await _hub_with(healthy, send_timeout=0.2, close_timeout=OLD_CLOSE_TIMEOUT)
+        handler = asyncio.ensure_future(handle_client(dropped, hub))
+        while hub.connection_count < 2:
+            await asyncio.sleep(0.01)
+        dropped.pause()
+        await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
+        # A note that arrives as the client is dropped, then a PING after it.
+        dropped.inbox.put_nowait(_text({"type": "OPERATOR_NOTE", "payload": {"note": "after the drop"}}))
+        await asyncio.sleep(0.05)
+        dropped.inbox.put_nowait(_text({"type": "PING", "payload": {}}))
+        await asyncio.sleep(0.2)
+        unread = []
+        while not dropped.inbox.empty():
+            unread.append(json.loads(dropped.inbox.get_nowait()["text"])["type"])
+        dropped.resume()
+        returned = True
+        try:
+            await asyncio.wait_for(handler, timeout=MARGIN)
+        except asyncio.TimeoutError:
+            returned = False
+        return unread, returned, dropped, healthy, hub
+
+    unread, returned, dropped, healthy, hub = asyncio.run(scenario())
+    assert _types(healthy) == ["CONNECTED", "TEST"]
+    assert "PONG" not in _types(dropped)
+    # The receive that was already waiting may take the note before the
+    # handler sees the drop (it does on Python 3.13, not on 3.11); the note
+    # is then discarded.
+    # No receive starts after the drop, so the PING stays unread.
+    assert unread in (["OPERATOR_NOTE", "PING"], ["PING"])
+    assert dropped.receive_calls == 1
+    assert returned is True and dropped.close_written == [1011]
+    assert hub.connection_count == 1
+
+
+def test_the_handler_of_a_dropped_client_returns_once_its_close_is_written():
+    # The handler leaves its receive loop at once, although the client sends
+    # nothing, but returns only after the close: uvicorn ends the connection
+    # when the handler returns, which would drop a close frame still waiting.
+    async def scenario():
+        dropped, healthy = BufferedSocket(), FakeSocket()
+        hub = await _hub_with(healthy, send_timeout=0.2, close_timeout=OLD_CLOSE_TIMEOUT)
+        handler = asyncio.ensure_future(handle_client(dropped, hub))
+        while hub.connection_count < 2:
+            await asyncio.sleep(0.01)
+        dropped.pause()
+        await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
+        await asyncio.sleep(OLD_CLOSE_TIMEOUT + 0.4)
+        before = (dropped.receive_cancelled, handler.done())
+        dropped.resume()
+        returned = True
+        try:
+            await asyncio.wait_for(handler, timeout=MARGIN)
+        except asyncio.TimeoutError:
+            returned = False
+        return before, returned, dropped, hub
+
+    before, returned, dropped, hub = asyncio.run(scenario())
+    assert before == (True, False)
+    assert returned is True
+    assert dropped.close_written == [1011]
+    assert hub._closing == set()
     assert hub.connection_count == 1
 
 

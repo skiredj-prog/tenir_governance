@@ -8,8 +8,10 @@ Integrates all four R5 components into the V42CIron API:
   R5.3 WebSocket VPS   → /ws/vps broadcasts live trajectory to 3D VPS engine
   R5.4 Distributed Crypto → Merkle ledger with consensus broadcast
 
-Usage (loopback only — the cockpit is served from this same origin):
-  uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+Usage (loopback only — the cockpit is served from this same origin), from the
+repository root, after python -m pip install -e '.[r5]' and with the variables
+of docs/GETTING_STARTED.md set:
+  PYTHONPATH=r5_hardened/IRON_OMEGA_R5 uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
   Then open http://127.0.0.1:8000/
 
 Environment variables:
@@ -204,8 +206,11 @@ async def lifespan(app: FastAPI):
             "An empty ledger must bootstrap in SHADOW_OFF or SHADOW_PASSIVE; "
             "use signed transitions to enter SHADOW_CRITICAL and then ENFORCE."
         )
-    # The ledger is authoritative: after a restart the last recorded
-    # transition wins over TENIR_MODE, which applies to a ledger without one.
+    # The ledger is authoritative: after a restart the mode recorded by its
+    # last entry that records one (the target of a transition, or the mode an
+    # adjudication was recorded under, see recover_last_mode) wins over
+    # TENIR_MODE, which applies only to a ledger with no such entry, such as
+    # an empty one.
     app.state.mode = ledger.recover_last_mode(default=configured_mode)
     if app.state.mode != configured_mode:
         logger.warning(
@@ -288,7 +293,9 @@ def _parse_cors_origins(raw: str) -> list[str]:
     path and no trailing slash. CORSMiddleware compares that text exactly,
     so another spelling would never match. Such an entry, a wildcard or a
     name that is not loopback stops the process instead of widening the
-    list. Empty (the default) allows no cross-origin caller.
+    list. Empty (the default) gives no cross-origin page CORS access to the
+    HTTP API. /ws/vps does not use CORS: it accepts a handshake that carries
+    the token from any loopback Origin (or none), whatever this list holds.
     """
     origins: list[str] = []
     for item in raw.split(","):
@@ -1052,8 +1059,9 @@ async def vps_websocket(ws: WebSocket):
     (r5_websocket/vps_live/vps_r5_live.html) connects only when it is served
     from a loopback origin and given the token: opened from disk, it sends
     Origin null and the handshake is refused.
-    Browsers authenticate with the ``bearer.b64url.<token>`` subprotocol
-    because they cannot set an Authorization header on WebSocket.
+    The cockpit authenticates with the ``bearer.b64url.<token>`` subprotocol;
+    the VPS page sends a raw ``bearer.<token>``. Browsers cannot set an
+    Authorization header on WebSocket.
     """
     if not _websocket_origin_allowed(ws):
         await ws.close(code=1008, reason="Origin not allowed")

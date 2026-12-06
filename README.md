@@ -322,12 +322,13 @@ Start the R5 server:
 docker compose up -d --build
 ```
 
-or:
+or, from the repository root, after `python -m pip install -e '.[r5]'` and with the environment variables of [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md):
 
 ```bash
-uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app \
+PYTHONPATH=r5_hardened/IRON_OMEGA_R5 uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app \
   --host 127.0.0.1 \
-  --port 8000
+  --port 8000 \
+  --no-proxy-headers
 ```
 
 The operator cockpit is served at `http://127.0.0.1:8000/`. Setup, the required token and operator id, and the smoke test are in [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md). Bind the process to loopback. Do not publish the page.

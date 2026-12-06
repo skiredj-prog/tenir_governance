@@ -114,9 +114,9 @@ jobs:
 
 
   # ── Gate 3: R5 full test suite ────────────────────────────────────────────────
-  # 223 cases in the R5 suite step and 12 in the wired step (pytest --collect-only).
+  # 226 cases in the R5 suite step and 12 in the wired step (pytest --collect-only).
   r5-suite:
-    name: "Gate 3 — R5 Test Suite (223 + 12 wired cases)"
+    name: "Gate 3 — R5 Test Suite (226 + 12 wired cases)"
     runs-on: ubuntu-latest
     needs: policy-gate
     permissions:
@@ -159,7 +159,7 @@ jobs:
           floors = {
               "tests.test_operator_cockpit_smoke": 125,
               "tests.test_oath_freshness": 34,
-              "tests.test_ws_hub_backpressure": 6,
+              "tests.test_ws_hub_backpressure": 9,
           }
           counts = {m: {"passed": 0, "failed": 0, "skipped": 0} for m in floors}
           root = ET.parse("gate3-r5.xml").getroot()
@@ -304,8 +304,10 @@ jobs:
           echo "  Gate 0: Policy contract      9/9 checks"
           echo "  Gate 1: Regression corpus    258 cases"
           echo "  Gate 2: Governance sprints    32 cases"
-          echo "  Gate 3: R5 suite             223 + 12 wired cases"
+          echo "  Gate 3: R5 suite             226 + 12 wired cases"
           echo "  Gate 4: R4 monitor suite      61 cases"
           echo "  Gate 5: Nomenclature          aligned"
-          echo "  Total:                       445 tests"
+          # The total is the sum of the case counts printed above for Gates 1 to 4
+          # (258 + 32 + 226 + 12 + 61); Gate 0's checks are counted apart.
+          echo "  Total:                       589 test cases + 9 policy checks"
           echo "================================================"

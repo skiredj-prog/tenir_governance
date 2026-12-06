@@ -2,12 +2,17 @@
 # TENIR 2.0 / R5.2.0 container configuration
 #
 # Quickstart:
-#   Copy .env.example to .env, set the required secrets, then run docker compose up -d --build
+#   Copy .env.example to .env, set the required secrets, and generate
+#   NEO4J_PASSWORD (tenir-middleware refuses its placeholder, and docker compose
+#   refuses an empty one even without the graph profile), then run
+#   docker compose up -d --build
 #   docker compose exec tenir-middleware pytest -v --cov=tenir_governance
 #
 # With Neo4j graph features enabled:
 #   Set NEO4J_PASSWORD in .env before enabling the graph profile, then run:
 #   docker compose --profile graph up -d --build
+#   The neo4j service starts with any non-empty NEO4J_PASSWORD, the placeholder
+#   included; only tenir-middleware refuses the placeholder.
 
 services:
 

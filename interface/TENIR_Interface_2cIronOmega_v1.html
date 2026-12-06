@@ -793,7 +793,9 @@ function defaultApiBase() {
 
 // The connection values in use. Only Apply (the button, or Enter in one of
 // the four connection fields) copies them from the fields, in applySession.
-// An edited field is not read by any request until the next Apply.
+// An edited field is not read by any request until the next Apply. One edit
+// acts at once: emptying the Bearer field clears the token in use
+// (clearSessionToken).
 const session = { api: '', ws: '', operator: '', token: '' };
 
 function readSessionFields() {
@@ -828,16 +830,19 @@ function urlCarriesToken() {
 // browser sends the header as Latin-1 bytes, the server reads them as
 // Latin-1 and compares UTF-8) and over the WebSocket (base64url of the UTF-8
 // bytes, see wsProtocol). Only what cannot reach the server is refused:
-// fetch throws on a code point above U+00FF, and the server's HTTP parser
-// (httptools, from uvicorn[standard]) answers 400 to a control character
-// other than tab. Leading and trailing whitespace is trimmed when Apply
-// reads the field (readSessionFields).
+// fetch throws on a code point above U+00FF, and uvicorn's httptools parser
+// (installed with uvicorn[standard], as in the Docker image and the .[r5]
+// extra) answers 400 to a control character other than tab. h11, the parser
+// uvicorn uses when httptools is missing, accepts most of them (it refuses
+// U+000B); the page refuses them all, whichever parser the server runs.
+// Leading and trailing whitespace is trimmed when Apply reads the field
+// (readSessionFields).
 function tokenCharError(token) {
   if (/[^\x00-\xff]/.test(token)) {
     return 'The API token contains a character above U+00FF (such as € or an emoji). A browser cannot send it in the Authorization header, so nothing is sent with this token. Spaces and Latin-1 characters such as é are accepted.';
   }
   if (/[\x00-\x08\x0a-\x1f\x7f]/.test(token)) {
-    return 'The API token contains a control character (U+0000 to U+001F other than tab, or U+007F). The server\'s HTTP parser refuses it in a header, so nothing is sent with this token.';
+    return 'The API token contains a control character (U+0000 to U+001F other than tab, or U+007F). uvicorn refuses it in a header when it parses HTTP with httptools (uvicorn[standard]), so nothing is sent with this token.';
   }
   return '';
 }
@@ -1706,19 +1711,41 @@ function applySession() {
 }
 
 // Apply is the only step that starts a session: the Apply button, or Enter
-// in one of the four connection fields. Editing a field sends nothing and
-// changes nothing until then (readSessionFields). A field's change event used
+// in one of the four connection fields. Editing a field sends nothing and,
+// apart from emptying the Bearer field (below), changes nothing until then
+// (readSessionFields). A field's change event used
 // to apply as well, so typing the token and clicking Apply applied twice: two
 // polls and two WebSocket handshakes carrying the token, whose replies could
 // arrive in either order. One explicit action gives one poll and one
 // handshake, and a lost connection resumes only on that action.
+//
+// A held Enter repeats its keydown, and an IME that commits text with Enter
+// can deliver that keydown too (isComposing, or keyCode 229 after
+// compositionend in Safari): neither applies, only a fresh Enter does.
 document.getElementById('btnApplyConn').addEventListener('click', applySession);
 ['apiBase','wsBase','opSession','jwtInp'].forEach(id => {
   document.getElementById(id).addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.isComposing) return;
+    if (event.key !== 'Enter' || event.repeat || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     applySession();
   });
+});
+
+// Emptying the Bearer field is how an operator takes the token away, so it
+// does not wait for Apply: the token in use is cleared, the stream is closed
+// (which also stops the 5 s poll and any retry), and replies to requests
+// already sent are not shown. A field edited to another token still waits
+// for Apply.
+function clearSessionToken() {
+  session.token = '';
+  st.gen++;
+  closeWS();
+  document.getElementById('wsDot').className = 'ws-dot';
+  document.getElementById('wsLbl').textContent = 'token required';
+  document.getElementById('connHint').textContent = 'API token cleared. Paste it and press Apply.';
+}
+document.getElementById('jwtInp').addEventListener('input', () => {
+  if (session.token && !document.getElementById('jwtInp').value.trim()) clearSessionToken();
 });
 
 document.getElementById('btnOath').addEventListener('click', async () => {

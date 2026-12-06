@@ -182,14 +182,20 @@ def _derive_vps_coords(s_score: float, ds_de: float, ces_state: str) -> Dict[str
 
 # ─── CONNECTION MANAGER ───────────────────────────────────────────────────────
 
-# A broadcast gives each client this many seconds to take a frame. A client
-# that has not taken it by then, or whose send fails, is removed from the hub
-# and closed in the background, so a client that stops reading cannot hold up
-# the other clients, the request that broadcasts, or a new connection.
+# A broadcast gives each client this many seconds to take a frame. A send
+# waits only once the client's socket buffers are full, so this clock starts
+# when a client that stopped reading has let frames pile up, not when it
+# stopped reading. A client that has not taken the frame in time, or whose
+# send fails, is dropped: it gets no further broadcast, handle_client stops
+# acting on what it sends, and the hub closes it with code 1011 in the
+# background. That close is never abandoned. On uvicorn it waits for the same
+# full buffer, so the close frame is written once the client reads again;
+# a client that never reads again keeps the close waiting until its
+# connection is lost. Each broadcast that sends to a client while it is still
+# in the hub waits for it this long, counted from its own send: the first
+# broadcast after its buffers fill, and any that started during those
+# seconds. Broadcasts that start after it is dropped no longer send to it.
 BROADCAST_SEND_TIMEOUT_SECONDS = 2.0
-# Closing a removed client is bounded the same way: a close that cannot be
-# sent either (the client still does not read) is abandoned after this delay.
-DROPPED_CLIENT_CLOSE_TIMEOUT_SECONDS = 2.0
 # 1011: the server ends the connection because of a condition it met.
 DROPPED_CLIENT_CLOSE_CODE = 1011
 
@@ -218,21 +224,32 @@ class WebSocketHub:
 
     def __init__(self):
         self._connections: Set[WebSocket] = set()
+        # One future per client in the hub, resolved when it leaves the hub,
+        # however it leaves (see connect).
+        self._departures: Dict[WebSocket, "asyncio.Future"] = {}
         self._lock = asyncio.Lock()
         self._sequence = 0
         self._whale_threshold = 0.35   # s_score below which La Baleine is triggered
         self.send_timeout = BROADCAST_SEND_TIMEOUT_SECONDS
-        self.close_timeout = DROPPED_CLIENT_CLOSE_TIMEOUT_SECONDS
+        # Background closes of dropped clients, each kept until it ends.
         self._closing: Set["asyncio.Task"] = set()
 
     @property
     def connection_count(self) -> int:
         return len(self._connections)
 
-    async def connect(self, ws: WebSocket, subprotocol: Optional[str] = None) -> None:
+    async def connect(self, ws: WebSocket, subprotocol: Optional[str] = None) -> "asyncio.Future":
+        """Accept ``ws`` and add it to the hub.
+
+        Returns a future resolved when ``ws`` leaves the hub. Its result is
+        the task that closes ``ws`` when a broadcast dropped it, and None
+        when it left otherwise (disconnect).
+        """
         await ws.accept(subprotocol=subprotocol)
         async with self._lock:
             self._connections.add(ws)
+            departure = asyncio.get_running_loop().create_future()
+            self._departures[ws] = departure
         logger.info(f"[R5-WS] Client connected. Total: {len(self._connections)}")
         # Send current state snapshot on connect
         await ws.send_text(build_frame("CONNECTED", {
@@ -240,10 +257,18 @@ class WebSocketHub:
             "active_connections": len(self._connections),
             "protocol_version": "R5.1",
         }, self._sequence))
+        return departure
+
+    def _remove(self, ws: WebSocket, closing: Optional["asyncio.Task"] = None) -> None:
+        """Take ``ws`` out of the hub and resolve its departure. Hold the lock."""
+        self._connections.discard(ws)
+        departure = self._departures.pop(ws, None)
+        if departure is not None and not departure.done():
+            departure.set_result(closing)
 
     async def disconnect(self, ws: WebSocket) -> None:
         async with self._lock:
-            self._connections.discard(ws)
+            self._remove(ws)
         logger.info(f"[R5-WS] Client disconnected. Total: {len(self._connections)}")
 
     async def broadcast(self, frame: str) -> None:
@@ -282,28 +307,40 @@ class WebSocketHub:
         async with self._lock:
             # Two broadcasts can wait on the same client; only one removes it.
             removed = [ws for ws in dead if ws in self._connections]
-            self._connections.difference_update(removed)
+            for ws in removed:
+                self._remove(ws, self._close_in_background(ws))
         if not removed:
             return
         logger.warning(
             f"[R5-WS] Removed {len(removed)} client(s) that did not take a frame within "
             f"{self.send_timeout}s or failed. Total: {len(self._connections)}"
         )
-        for ws in removed:
-            self._close_in_background(ws)
 
-    def _close_in_background(self, ws: WebSocket) -> None:
+    def _close_in_background(self, ws: WebSocket) -> "asyncio.Task":
         task = asyncio.ensure_future(self._close_dropped(ws))
         self._closing.add(task)
         task.add_done_callback(self._closing.discard)
+        return task
 
     async def _close_dropped(self, ws: WebSocket) -> None:
-        """Close a removed client, giving up after ``close_timeout`` seconds."""
-        closing = asyncio.ensure_future(_close(ws))
-        closing.add_done_callback(_retrieve_outcome)
-        _, pending = await asyncio.wait({closing}, timeout=self.close_timeout)
-        for task in pending:
-            task.cancel()
+        """Close a removed client with code 1011. The close is not abandoned.
+
+        On uvicorn's default WebSocket implementation (websockets-sansio) a
+        close waits, like a send, until the client's buffers drain. A client
+        that reads again gets its pending frames and then the close frame,
+        and uvicorn ends the connection when the client answers or after its
+        own close timeout. Cancelling this close would mean no close frame is
+        ever written and the client stays connected, unserved. If the client
+        never reads again, the close ends when the connection is lost
+        (uvicorn then wakes the send and it fails), so this task lives no
+        longer than the connection.
+        """
+        try:
+            await _close(ws)
+        except Exception as exc:
+            # The connection was lost, or uvicorn already closed it (for
+            # example after a keepalive timeout).
+            logger.debug(f"[R5-WS] Close of a dropped client ended: {exc!r}")
 
     async def send_to(self, ws: WebSocket, frame: str) -> None:
         """Send frame to a specific client."""
@@ -373,17 +410,46 @@ class WebSocketHub:
 
 # ─── WEBSOCKET ENDPOINT HANDLER ───────────────────────────────────────────────
 
+async def _next_message(ws: WebSocket, departure: "asyncio.Future") -> Optional[Dict[str, Any]]:
+    """The next ASGI message from ``ws``, or None once ``ws`` has left the hub.
+
+    The wait ends as soon as the hub drops the client, even if the client
+    sends nothing more. A message that arrives at the same moment is
+    discarded: a client that is no longer in the hub is not served.
+    """
+    if departure.done():
+        return None
+    receiving = asyncio.ensure_future(ws.receive())
+    try:
+        await asyncio.wait({receiving, departure}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        receiving.cancel()
+        receiving.add_done_callback(_retrieve_outcome)
+        raise
+    if departure.done():
+        receiving.cancel()
+        receiving.add_done_callback(_retrieve_outcome)
+        return None
+    return receiving.result()
+
+
 async def handle_client(
     ws: WebSocket, hub: "WebSocketHub", subprotocol: Optional[str] = None
 ) -> None:
     """
     Handles the lifecycle of a single WebSocket client connection.
     Attach to FastAPI with: @app.websocket("/ws/vps")
+
+    Once the client is no longer in the hub (a broadcast dropped it, or a
+    reply to it failed), nothing it sends is handled: no OPERATOR_NOTE is
+    broadcast, no PING is answered, and the loop ends.
     """
-    await hub.connect(ws, subprotocol=subprotocol)
+    departure = await hub.connect(ws, subprotocol=subprotocol)
     try:
         while True:
-            message = await ws.receive()
+            message = await _next_message(ws, departure)
+            if message is None:
+                break
             if message["type"] == "websocket.disconnect":
                 raise WebSocketDisconnect(message.get("code", 1000))
             raw = message.get("text")
@@ -439,6 +505,13 @@ async def handle_client(
         pass
     finally:
         await hub.disconnect(ws)
+    closing = departure.result()
+    if closing is not None:
+        # The hub dropped this client and its close may still wait for the
+        # client to read again. uvicorn ends the connection as soon as this
+        # handler returns, before that close frame is written, so return
+        # only once the close has ended.
+        await asyncio.wait({closing})
 
 
 # ─── SINGLETON ────────────────────────────────────────────────────────────────
