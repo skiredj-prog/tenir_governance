@@ -305,16 +305,23 @@ async def handle_client(
     await hub.connect(ws, subprotocol=subprotocol)
     try:
         while True:
-            raw = await ws.receive_text()
+            message = await ws.receive()
+            if message["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect(message.get("code", 1000))
+            raw = message.get("text")
+            # Client input never raises out of this loop: a binary frame,
+            # invalid or too deeply nested JSON, or a frame that is not an
+            # object is answered with ERROR and the socket stays open.
+            if raw is None:
+                await hub.send_to(ws, build_frame("ERROR", {"detail": "Expected a text frame"}, 0))
+                continue
             try:
                 msg = json.loads(raw)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 await hub.send_to(ws, build_frame("ERROR", {"detail": "Invalid JSON"}, 0))
                 continue
-            # A frame that is not an object, or whose payload is not one, is
-            # answered with ERROR instead of raising out of the handler.
-            if not isinstance(msg, dict) or not isinstance(msg.get("payload", {}), dict):
-                await hub.send_to(ws, build_frame("ERROR", {"detail": "Expected a JSON object with an object payload"}, 0))
+            if not isinstance(msg, dict):
+                await hub.send_to(ws, build_frame("ERROR", {"detail": "Expected a JSON object"}, 0))
                 continue
 
             msg_type = msg.get("type", "")
@@ -331,6 +338,9 @@ async def handle_client(
                 }, 0))
 
             elif msg_type == "OPERATOR_NOTE":
+                if not isinstance(payload, dict):
+                    await hub.send_to(ws, build_frame("ERROR", {"detail": "OPERATOR_NOTE needs an object payload"}, 0))
+                    continue
                 note = payload.get("note", "")
                 author = payload.get("operator_id", "anonymous")
                 if not isinstance(author, str) or not author:

@@ -625,3 +625,22 @@ def test_adjudicate_reports_the_mode_it_decided_under(client, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["operating_mode"] == before
 
+
+def test_binary_or_deeply_nested_frames_get_an_error_and_the_socket_stays_open(client):
+    with client.websocket_connect("/ws/vps", subprotocols=[_ws_protocol(TOKEN)]) as socket:
+        assert socket.receive_json()["type"] == "CONNECTED"
+        socket.send_bytes(b"\x00\x01binary")
+        assert socket.receive_json()["type"] == "ERROR"
+        socket.send_text("[" * 200000)
+        assert socket.receive_json()["type"] == "ERROR"
+        socket.send_text('{"type":"PING","payload":{}}')
+        assert socket.receive_json()["type"] == "PONG"
+
+
+def test_ping_still_works_whatever_its_payload(client):
+    with client.websocket_connect("/ws/vps", subprotocols=[_ws_protocol(TOKEN)]) as socket:
+        assert socket.receive_json()["type"] == "CONNECTED"
+        for frame in ('{"type":"PING"}', '{"type":"PING","payload":"x"}', '{"type":"PING","payload":[1]}'):
+            socket.send_text(frame)
+            assert socket.receive_json()["type"] == "PONG"
+

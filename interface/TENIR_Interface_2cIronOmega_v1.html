@@ -713,13 +713,15 @@ const st = {
   entries: [],      // forensics ledger
   s: null,
   mode: null,
-  halted: ''        // set when the connection is lost; cleared by Apply
+  halted: '',       // set when the connection is lost; cleared by Apply
+  gen: 0            // bumped by Apply and by a halt; older responses are dropped
 };
 
 // After the server goes away, whatever process takes its port next is the
 // same origin. Nothing carrying the token is sent again until Apply.
 function haltLink(reason) {
   if (st.halted) return;
+  st.gen++;
   st.halted = reason + ' Automatic retries are stopped so the token is not sent to whatever answers on this port next. Check that the R5 server is running, then press Apply.';
   closeWS();
   const dot = document.getElementById('wsDot');
@@ -804,6 +806,7 @@ function sessionError() {
   }
   if (st.halted) return st.halted;
   if (!jwt()) return 'API token required. Paste TENIR_API_TOKEN (Bearer, at least 32 characters).';
+  if (!/^[\x21-\x7e]+$/.test(jwt())) return 'The API token must be printable ASCII without spaces. Paste TENIR_API_TOKEN again.';
   if (!operatorId()) return 'Operator id required. It must match TENIR_OPERATOR_ID.';
   try { apiBase(); wsBase(); }
   catch (e) { return e.message; }
@@ -851,13 +854,18 @@ async function call(method, path, body=null) {
   if (blocked) throw new Error(blocked);
   const opts = { method, headers: hdrs() };
   if (body) opts.body = JSON.stringify(body);
+  const gen = st.gen;
   let r;
   try { r = await fetch(apiBase() + path, opts); }
   catch (_) {
-    haltLink('The R5 server did not answer.');
-    throw new Error(st.halted);
+    if (gen === st.gen) haltLink('The R5 server did not answer.');
+    throw new Error(st.halted || 'Request cancelled by a new Apply.');
   }
-  const d = await r.json().catch(() => ({ detail: r.statusText }));
+  const parsed = await r.json().catch(() => ({ detail: r.statusText }));
+  // A reply that arrives after a halt or a new Apply may come from another
+  // process on this port, or answer an older session: it is not shown.
+  if (gen !== st.gen) throw new Error(st.halted || 'Request cancelled by a new Apply.');
+  const d = (parsed && typeof parsed === 'object') ? parsed : { detail: parsed };
   if (!r.ok) {
     const msg = detailText(d.detail);
     if (r.status === 401) {
@@ -1045,8 +1053,8 @@ function updateDerivs(ds, d2s) {
 // ── TRAJECTORY CANVAS ──────────────────────────────────────
 function pushPoint(d) {
   const pt = {
-    p: d.pressure ?? null, v: d.velocity ?? null,
-    k: d.capacity ?? null, s: d.s_score ?? null,
+    p: asNumber(d.pressure), v: asNumber(d.velocity),
+    k: asNumber(d.capacity), s: asNumber(d.s_score),
     t: Date.now()
   };
   st.buf.push(pt);
@@ -1202,7 +1210,9 @@ function connectWS() {
   catch (e) { schedRetry(); return; }
 
   let opened = false;
+  const gen = st.gen;
   st.ws.onopen = () => {
+    if (gen !== st.gen) return;
     opened = true;
     dot.className = 'ws-dot live';
     lbl.textContent = url.replace(/^wss?:\/\//, '');
@@ -1231,6 +1241,7 @@ function connectWS() {
     st.ws = null;
     dot.className = 'ws-dot fail';
     lbl.textContent = 'refused';
+    // No automatic poll runs without the stream; Apply tries again.
   };
   st.ws.onerror = () => { dot.className = 'ws-dot fail'; };
 }
@@ -1250,6 +1261,7 @@ async function poll() {
   }
   try {
     const d = await call('GET','/api/v1/state');
+    if (st.halted) return;
     updateBar(d);
     hint.textContent = 'Connected · ' + (st.mode || d.mode || 'mode unknown') + ' · loopback only';
     const wsLive = st.ws && st.ws.readyState === WebSocket.OPEN;
@@ -1625,6 +1637,7 @@ function loadSession() {
 
 function applySession() {
   st.halted = '';
+  st.gen++;
   st.wsDelay = 1200;
   rememberSession();
   closeWS();
@@ -1634,7 +1647,10 @@ function applySession() {
 
 document.getElementById('btnApplyConn').addEventListener('click', applySession);
 ['apiBase','wsBase','opSession','jwtInp'].forEach(id => {
-  document.getElementById(id).addEventListener('change', applySession);
+  document.getElementById(id).addEventListener('change', () => {
+    if (st.halted) { rememberSession(); return; }  // only Apply resumes
+    applySession();
+  });
 });
 
 document.getElementById('btnOath').addEventListener('click', async () => {
@@ -1710,7 +1726,12 @@ const initialLock = pageLock();
 if (initialLock) document.getElementById('connHint').textContent = initialLock;
 connectWS();
 poll();
-setInterval(poll, 5000);
+// Automatic polls carry the token, so they run only while the live stream
+// opened by the last Apply is open: that TCP connection is to the server
+// that answered Apply. A process that takes the port later cannot join it.
+setInterval(() => {
+  if (!st.halted && st.ws && st.ws.readyState === WebSocket.OPEN) poll();
+}, 5000);
 drawGauge(null);
 drawTraj();
 window.addEventListener('resize', () => { drawTraj(); drawGauge(st.s); });

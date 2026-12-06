@@ -43,15 +43,23 @@ TOKEN = "cockpit-browser-token-0123456789abcdef"
 OPERATOR = "operator-1"
 SECRET = "cockpit-browser-oath-secret-0123456789"
 XSS = "<script>window.__xss=1</script><img src=x onerror=\"window.__xss=2\">\"'><svg/onload=window.__xss=3>"
-# Chromium resolves this reserved name (RFC 2606) to 127.0.0.1, which is
-# what a DNS rebinding attack achieves with a public name.
+# The browser fixture maps this reserved name (RFC 2606) to 127.0.0.1 with
+# --host-resolver-rules, as a DNS rebinding attack would with a public name.
 REBOUND_NAME = "rebind.test"
 REPO = Path(__file__).resolve().parents[1]
 R5_ROOT = REPO / "r5_hardened" / "IRON_OMEGA_R5"
-ARTIFACTS = Path(
-    os.environ.get("COCKPIT_ARTIFACT_DIR")
-    or Path(tempfile.gettempdir()) / "tenir-cockpit-browser-artifacts"
-)
+# Without COCKPIT_ARTIFACT_DIR, screenshots go to a new private directory
+# (mkdtemp), never to a fixed shared path.
+_ARTIFACT_ENV = os.environ.get("COCKPIT_ARTIFACT_DIR", "")
+_artifacts: Path | None = Path(_ARTIFACT_ENV) if _ARTIFACT_ENV else None
+
+
+def _artifact_dir() -> Path:
+    global _artifacts
+    if _artifacts is None:
+        _artifacts = Path(tempfile.mkdtemp(prefix="tenir-cockpit-browser-"))
+    _artifacts.mkdir(parents=True, exist_ok=True)
+    return _artifacts
 _EXPLICIT_CHROME = os.environ.get("CHROME_PATH", "")
 if REQUIRE_BROWSER:
     # The required run uses the Chromium that the pinned Playwright installs,
@@ -173,8 +181,7 @@ def browser(record_testsuite_property):
 
 
 def _shot(page, name: str) -> None:
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=str(ARTIFACTS / name), full_page=True)
+    page.screenshot(path=str(_artifact_dir() / name), full_page=True)
 
 
 def _connect(page, token=TOKEN, operator=OPERATOR):
@@ -493,6 +500,13 @@ def test_a_lost_connection_stops_every_request_that_carries_the_token(browser, t
         page.wait_for_timeout(7000)  # longer than the poll period and the first retry delay
         assert page.locator("#wsLbl").inner_text() == "stopped"
         _shot(page, "ch10_lost_connection_stopped.png")
+        # Editing a connection field does not resume; only Apply does.
+        page.fill("#opSession", OPERATOR)
+        page.dispatch_event("#opSession", "change")
+        page.click(".tab[data-tab='forensics']")
+        page.click("#btnLoad")
+        page.wait_for_timeout(1500)
+        assert "Automatic retries are stopped" in page.locator("#connHint").inner_text()
         page.close()
     finally:
         if process.poll() is None:
@@ -562,4 +576,28 @@ def test_token_in_the_url_is_detected_by_parameter_name_only(cockpit_origin, bro
         "() => document.getElementById('connHint').textContent.startsWith('Connected')"
     )
     page.close()
+
+
+def test_without_a_live_stream_nothing_is_polled_with_the_token(browser, tmp_path):
+    port = _free_port()
+    process = _launch(port, tmp_path / "ledger.jsonl")
+    origin = f"http://127.0.0.1:{port}"
+    listener = None
+    try:
+        page = browser.new_page(viewport={"width": 1440, "height": 1100})
+        page.goto(origin + "/", wait_until="domcontentloaded")
+        _connect(page, token="wrong-token-wrong-token-wrong-token")
+        page.wait_for_function("() => document.getElementById('connHint').textContent.includes('401')")
+        page.wait_for_function("() => document.getElementById('wsLbl').textContent === 'refused'")
+        _stop(process)
+        listener = _LoopbackListener(port=port)
+        page.wait_for_timeout(11000)  # two poll periods
+        assert "401" in page.locator("#connHint").inner_text()
+        page.close()
+    finally:
+        if process.poll() is None:
+            _stop(process)
+        if listener is not None:
+            listener.close()
+    assert listener.requests == []
 

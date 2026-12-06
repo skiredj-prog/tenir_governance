@@ -196,7 +196,15 @@ async def lifespan(app: FastAPI):
             "An empty ledger must bootstrap in SHADOW_OFF or SHADOW_PASSIVE; "
             "use signed transitions to enter SHADOW_CRITICAL and then ENFORCE."
         )
+    # The ledger is authoritative: after a restart the last recorded
+    # transition wins over TENIR_MODE, which applies to a ledger without one.
     app.state.mode = ledger.recover_last_mode(default=configured_mode)
+    if app.state.mode != configured_mode:
+        logger.warning(
+            "[R5] Mode %s recovered from the ledger; TENIR_MODE=%s is ignored.",
+            app.state.mode,
+            configured_mode,
+        )
     app.state.tenant_id = os.getenv("TENANT_ID", "partner_a")
 
     logger.info("[R5] IRON OMEGA R5 ready")
@@ -433,7 +441,8 @@ def _decode_b64url_token(raw: str) -> str:
 
 # A client that also offers this name gets it back in the 101 response,
 # instead of the token-bearing protocol. Older clients that offer only
-# ``bearer.<token>`` still get their protocol echoed, as RFC 6455 requires.
+# ``bearer.<token>`` still get it echoed: a browser that offered protocols
+# fails a handshake whose response selects none.
 WS_SELECTED_PROTOCOL = "tenir.cockpit.v1"
 
 def _websocket_origin_allowed(ws: WebSocket) -> bool:

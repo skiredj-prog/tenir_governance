@@ -84,7 +84,9 @@ export NEO4J_DATABASE=tenir
 export NEO4J_SEED=true          # Seed partner_a/partner_b ontology on first run
 export OLLAMA_MODEL=grammar     # Use "grammar" until fine-tune is done
 export LEDGER_PATH=ledger/tenir_ledger.jsonl
-export OATH_SECRET=<change_in_production>
+export OATH_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export TENIR_API_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export TENIR_OPERATOR_ID=op-aziz
 export PEER_NODES=              # Leave empty for single-node mode
 ```
 
@@ -96,10 +98,10 @@ uvicorn r5_server:app --host 127.0.0.1 --port 8000
 
 Bind to loopback. The server answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, plus the names listed in `TENIR_ALLOWED_HOSTS`.
 
-### 5. VPS Engine
+### 5. Operator cockpit and VPS engine
 
-Open `r5_websocket/vps_live/vps_r5_live.html` in a browser.  
-The Three.js engine will automatically connect to `ws://localhost:8000/ws/vps`.
+Open `http://127.0.0.1:8000/` for the operator cockpit (see `docs/GETTING_STARTED.md`).
+`r5_websocket/vps_live/vps_r5_live.html` opened from disk is refused: its `Origin` is not loopback, and `/ws/vps` needs the token subprotocol.
 
 ---
 
@@ -111,12 +113,14 @@ Accepts **natural language or JSON**:
 
 ```bash
 # Natural language (routed through NSL engine)
-curl -X POST http://localhost:8000/api/v1/adjudicate \
+curl -X POST http://127.0.0.1:8000/api/v1/adjudicate \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "Accelerate the partner_b-H2-2026 R&D project urgently due to budget risk"}'
 
 # Strict JSON (legacy V42CIron format)
-curl -X POST http://localhost:8000/api/v1/adjudicate \
+curl -X POST http://127.0.0.1:8000/api/v1/adjudicate \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "{\"workflow_id\":\"WF-001\",\"workflow_type\":\"rnd\",\"pressure\":0.8,\"velocity\":0.7,\"capacity\":0.6,\"option_space\":0.4,\"source_ref\":\"erp\",\"actor_ref\":\"op-01\"}"}'
 ```
@@ -124,18 +128,23 @@ curl -X POST http://localhost:8000/api/v1/adjudicate \
 ### `POST /api/v1/oath/sign`
 
 ```bash
-curl -X POST "http://localhost:8000/api/v1/oath/sign?operator_id=op-aziz"
+curl -X POST http://127.0.0.1:8000/api/v1/oath/sign \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"operator_id": "op-aziz"}'
 ```
 
 ### `POST /api/v1/transition`
 
 ```bash
-# Use the signature from /api/v1/oath/sign
-curl -X POST http://localhost:8000/api/v1/transition \
+# Use the signature, nonce and timestamp from /api/v1/oath/sign, unchanged.
+# ENFORCE is accepted only after a recorded SHADOW_CRITICAL transition.
+curl -X POST http://127.0.0.1:8000/api/v1/transition \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "operator_id": "op-aziz",
-    "target_mode": "ENFORCE",
+    "target_mode": "SHADOW_CRITICAL",
     "oath_text": "J'\''assume la friction. Je préserve le TAU.",
     "oath_signature": "<from sign endpoint>",
     "nonce": "<from sign endpoint>",
@@ -151,9 +160,9 @@ Returns chain integrity report.
 
 Returns Merkle inclusion proof for an entry in a sealed epoch.
 
-### `WS ws://localhost:8000/ws/vps`
+### `WS ws://127.0.0.1:8000/ws/vps`
 
-Live WebSocket stream consumed by the VPS Three.js engine.
+Live WebSocket stream. It needs the token, as `Authorization: Bearer` or as the subprotocol `bearer.b64url.<base64url token>`, and refuses a browser `Origin` that is not loopback.
 
 ---
 
@@ -227,7 +236,7 @@ uvicorn r5_server:app --host 0.0.0.0 --port 8000
 ```
 
 When an epoch (100 entries) is sealed, all nodes automatically broadcast
-the Merkle root to peers. Disagreement triggers a `LedgerIntegrityError`.
+the Merkle root to peers. A disagreement is logged as `CONSENSUS FAILURE`; it does not stop the node or block appends. A peer that refuses the request is logged as an error.
 
 ---
 

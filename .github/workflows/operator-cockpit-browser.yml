@@ -46,10 +46,15 @@ jobs:
           TENIR_REQUIRE_BROWSER: "1"
           COCKPIT_ARTIFACT_DIR: cockpit-browser-artifacts
         run: |
-          python -m pytest tests/test_operator_cockpit_browser.py -q --tb=short --junitxml=cockpit-browser.xml
+          # The summary below runs even when pytest fails, so a red run still
+          # names the browser it used; the XML is uploaded with the screenshots.
+          set +e
+          python -m pytest tests/test_operator_cockpit_browser.py -q --tb=short --junitxml=cockpit-browser-artifacts/cockpit-browser.xml
+          rc=$?
+          set -e
           python - << 'PY'
           import xml.etree.ElementTree as ET
-          root = ET.parse("cockpit-browser.xml").getroot()
+          root = ET.parse("cockpit-browser-artifacts/cockpit-browser.xml").getroot()
           suite = root if root.tag == "testsuite" else root.find("testsuite")
           tests = int(suite.attrib.get("tests", "0"))
           skipped = int(suite.attrib.get("skipped", "0"))
@@ -61,11 +66,12 @@ jobs:
               f"failures={failures} errors={errors} "
               f"browser={props.get('browser_under_test', 'unknown')}"
           )
-          if tests < 7 or skipped or failures or errors:
+          if tests < 8 or skipped or failures or errors:
               raise SystemExit(
-                  "browser suite must execute at least seven cases with zero skips"
+                  "browser suite must execute at least eight cases with zero skips"
               )
           PY
+          exit $rc
 
       - name: Upload browser screenshots
         if: always()
