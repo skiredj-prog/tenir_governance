@@ -878,9 +878,12 @@ function hdrs() {
 
 // The server selects this name, so the token-bearing protocol is never echoed back.
 const WS_SELECTED_PROTOCOL = 'tenir.cockpit.v1';
-// The close code the server's hub sends to a client it dropped because the
-// client did not take broadcast frames in time (DROPPED_CLIENT_CLOSE_CODE).
+// The close code and reason the server's hub sends to a client it dropped
+// because the client did not take broadcast frames in time
+// (DROPPED_CLIENT_CLOSE_CODE in ws_hub.py). uvicorn also closes with 1011
+// ('keepalive ping timeout'), so the page matches the reason as well.
 const DROPPED_CLOSE_CODE = 1011;
+const DROPPED_CLOSE_REASON = 'Client did not keep up';
 
 function wsProtocol(token) {
   const bytes = new TextEncoder().encode(token);
@@ -1299,13 +1302,14 @@ function connectWS() {
     // The page closes its own sockets through closeWS, which removes this
     // handler first. A refused handshake (wrong token or origin) is not
     // retried with the same token. A stream that was open and closed means
-    // the server went away, or (code 1011) that the server dropped this
-    // page because it fell behind the stream: everything carrying the token
-    // stops until Apply either way. The close reason comes from the other
+    // the server went away, or (code 1011 with the hub's reason) that the
+    // server dropped this page because it fell behind the stream: everything
+    // carrying the token stops until Apply either way. Any other close,
+    // uvicorn's own 1011 keepalive timeout included, gets the generic text. The close reason comes from the other
     // end of the socket and is written as text (haltLink uses textContent).
     if (opened) {
       const why = event.reason ? ', reason "' + event.reason + '"' : '';
-      if (event.code === DROPPED_CLOSE_CODE) {
+      if (event.code === DROPPED_CLOSE_CODE && event.reason === DROPPED_CLOSE_REASON) {
         haltLink(
           'The server dropped this page because it fell behind the live stream (code 1011' + why + ').',
           'Automatic requests are stopped. Press Apply to reconnect.'

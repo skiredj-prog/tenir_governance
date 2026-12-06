@@ -551,8 +551,8 @@ def test_a_page_the_server_dropped_for_falling_behind_says_so_and_stops(cockpit_
     ), hint
     # The server is running: the page does not send the operator to check it.
     assert "R5 server is running" not in hint
-    # The reason is text, not markup.
-    assert page.locator("#connHint *").count() == 0
+    # The page halted: the hint is the halt text, not a status written beside it.
+    assert page.evaluate("() => st.halted") == hint
     page.wait_for_timeout(7000)  # longer than the poll period and the first retry delay
     assert [url for at, url in sent if at > dropped] == []
     assert len(routes) == 1
@@ -563,6 +563,23 @@ def test_a_page_the_server_dropped_for_falling_behind_says_so_and_stops(cockpit_
     page.wait_for_function(
         "() => document.getElementById('connHint').textContent.startsWith('Connected')"
     )
+    assert len(routes) == 2
+    # uvicorn also closes with 1011 ('keepalive ping timeout'): only the hub's
+    # reason means the page fell behind. Any other reason gets the generic
+    # text, and a reason with markup is written as text.
+    routes[1].close(code=1011, reason="keepalive <b>ping</b> timeout")
+    closed = time.time()
+    page.wait_for_function("() => document.getElementById('wsLbl').textContent === 'stopped'")
+    hint = page.locator("#connHint").inner_text()
+    assert hint.startswith(
+        'The live stream closed (code 1011, reason "keepalive <b>ping</b> timeout").'
+    ), hint
+    assert "fell behind" not in hint
+    assert "R5 server is running" in hint
+    assert page.locator("#connHint *").count() == 0
+    assert page.evaluate("() => st.halted") == hint
+    page.wait_for_timeout(7000)
+    assert [url for at, url in sent if at > closed] == []
     assert len(routes) == 2
     page.close()
 
