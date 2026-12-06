@@ -734,10 +734,11 @@ const st = {
 
 // After the server goes away, whatever process takes its port next is the
 // same origin. Nothing carrying the token is sent again until Apply.
-function haltLink(reason) {
+const HALT_ADVICE = 'Automatic retries are stopped so the token is not sent to whatever answers on this port next. Check that the R5 server is running, then press Apply.';
+function haltLink(reason, advice = HALT_ADVICE) {
   if (st.halted) return;
   st.gen++;
-  st.halted = reason + ' Automatic retries are stopped so the token is not sent to whatever answers on this port next. Check that the R5 server is running, then press Apply.';
+  st.halted = reason + ' ' + advice;
   closeWS();
   const dot = document.getElementById('wsDot');
   dot.className = 'ws-dot fail';
@@ -834,7 +835,8 @@ function urlCarriesToken() {
 // (installed with uvicorn[standard], as in the Docker image and the .[r5]
 // extra) answers 400 to a control character other than tab. h11, the parser
 // uvicorn uses when httptools is missing, accepts most of them (it refuses
-// U+000B); the page refuses them all, whichever parser the server runs.
+// U+0000, U+000B and U+000C, besides CR and LF); the page refuses them all,
+// whichever parser the server runs.
 // Leading and trailing whitespace is trimmed when Apply reads the field
 // (readSessionFields).
 function tokenCharError(token) {
@@ -876,6 +878,9 @@ function hdrs() {
 
 // The server selects this name, so the token-bearing protocol is never echoed back.
 const WS_SELECTED_PROTOCOL = 'tenir.cockpit.v1';
+// The close code the server's hub sends to a client it dropped because the
+// client did not take broadcast frames in time (DROPPED_CLIENT_CLOSE_CODE).
+const DROPPED_CLOSE_CODE = 1011;
 
 function wsProtocol(token) {
   const bytes = new TextEncoder().encode(token);
@@ -903,11 +908,11 @@ function detailText(detail) {
   return JSON.stringify(detail);
 }
 
-// Apply does not cancel a request already sent: the server may have
-// processed it (an adjudication is then in the ledger). Only its reply is
-// dropped, and the page says so.
-const STALE_REPLY = 'Reply ignored after a new Apply; the server may have processed the request.';
-const STALE_NO_REPLY = 'No reply came before a new Apply; the server may have processed the request.';
+// Neither Apply nor emptying the Bearer field cancels a request already
+// sent: the server may have processed it (an adjudication is then in the
+// ledger). Only its reply is dropped, and the page says so.
+const STALE_REPLY = 'Reply ignored after the session changed (Apply or a cleared token); the server may have processed the request.';
+const STALE_NO_REPLY = 'No reply came before the session changed (Apply or a cleared token); the server may have processed the request.';
 
 async function call(method, path, body=null) {
   const blocked = sessionError();
@@ -922,8 +927,9 @@ async function call(method, path, body=null) {
     throw new Error(st.halted || STALE_NO_REPLY);
   }
   const parsed = await r.json().catch(() => ({ detail: r.statusText }));
-  // A reply that arrives after a halt or a new Apply may come from another
-  // process on this port, or answer an older session: it is not shown.
+  // A reply that arrives after a halt, a new Apply or a cleared token may
+  // come from another process on this port, or answer an older session: it
+  // is not shown.
   if (gen !== st.gen) throw new Error(st.halted || STALE_REPLY);
   const d = (parsed && typeof parsed === 'object') ? parsed : { detail: parsed };
   if (!r.ok) {
@@ -1293,9 +1299,20 @@ function connectWS() {
     // The page closes its own sockets through closeWS, which removes this
     // handler first. A refused handshake (wrong token or origin) is not
     // retried with the same token. A stream that was open and closed means
-    // the server went away: everything carrying the token stops.
+    // the server went away, or (code 1011) that the server dropped this
+    // page because it fell behind the stream: everything carrying the token
+    // stops until Apply either way. The close reason comes from the other
+    // end of the socket and is written as text (haltLink uses textContent).
     if (opened) {
-      haltLink('The live stream closed (code ' + event.code + ').');
+      const why = event.reason ? ', reason "' + event.reason + '"' : '';
+      if (event.code === DROPPED_CLOSE_CODE) {
+        haltLink(
+          'The server dropped this page because it fell behind the live stream (code 1011' + why + ').',
+          'Automatic requests are stopped. Press Apply to reconnect.'
+        );
+        return;
+      }
+      haltLink('The live stream closed (code ' + event.code + why + ').');
       return;
     }
     st.ws = null;

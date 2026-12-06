@@ -785,6 +785,12 @@ def test_the_published_neo4j_placeholder_refuses_to_start(tmp_path, spelling):
     result = _run_server_code(tmp_path, {"NEO4J_PASSWORD": placeholder}, code)
     assert result.returncode != 0
     assert "NEO4J_PASSWORD still holds the .env.example placeholder" in result.stderr
+    # docker compose refuses an empty NEO4J_PASSWORD even without the graph
+    # profile, so the message offers the empty value for a direct start only.
+    assert (
+        "Generate a random password (or, when you start the server directly, "
+        "not with docker compose, leave it empty to run without the graph)."
+    ) in result.stderr
     assert not (tmp_path / "ledger.jsonl").exists()
 
 

@@ -321,11 +321,109 @@ def test_a_dropped_client_is_no_longer_handled():
     assert "PONG" not in _types(dropped)
     # The receive that was already waiting may take the note before the
     # handler sees the drop (it does on Python 3.13, not on 3.11); the note
-    # is then discarded.
+    # is then discarded. The next case makes that path deterministic.
     # No receive starts after the drop, so the PING stays unread.
     assert unread in (["OPERATOR_NOTE", "PING"], ["PING"])
     assert dropped.receive_calls == 1
     assert returned is True and dropped.close_written == [1011]
+    assert hub.connection_count == 1
+
+
+class NoteBeforeDropSocket(BufferedSocket):
+    """A client whose note is already in its inbox when the hub drops it.
+
+    Once ``fail_sends`` is set, a send puts ``note`` in the inbox and then
+    fails. The receive that the handler is waiting on takes the note, and
+    the broadcast whose send failed removes the client and resolves its
+    departure, both before the handler wakes up. So the handler finds a
+    message and the drop together, on every Python version.
+    """
+
+    def __init__(self, note):
+        super().__init__()
+        self.note = note
+        self.fail_sends = False
+
+    async def send_text(self, text):
+        if not self.fail_sends:
+            await super().send_text(text)
+            return
+        self.send_calls += 1
+        self.inbox.put_nowait(self.note)
+        raise ConnectionResetError("peer went away")
+
+
+def test_a_note_already_received_when_its_client_is_dropped_is_discarded():
+    # In the previous case, whether the waiting receive takes the note
+    # depends on the Python version, so on 3.11 a handler that served a note
+    # it found together with the drop went unnoticed. Here the receive has
+    # always taken it.
+    async def scenario():
+        note = _text({"type": "OPERATOR_NOTE", "payload": {"note": "as the drop happens"}})
+        dropped, healthy = NoteBeforeDropSocket(note), FakeSocket()
+        hub = await _hub_with(healthy, send_timeout=0.2)
+        handler = asyncio.ensure_future(handle_client(dropped, hub))
+        while hub.connection_count < 2:
+            await asyncio.sleep(0.01)
+        dropped.fail_sends = True
+        await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
+        returned = True
+        try:
+            await asyncio.wait_for(handler, timeout=MARGIN)
+        except asyncio.TimeoutError:
+            returned = False
+        await asyncio.sleep(0.05)
+        return returned, dropped, healthy, hub, _other_tasks()
+
+    returned, dropped, healthy, hub, pending = asyncio.run(scenario())
+    # The receive took the note: it is not left in the inbox, and the
+    # receive was not cancelled before it could take it.
+    assert dropped.inbox.empty()
+    assert dropped.receive_calls == 1 and dropped.receive_cancelled is False
+    # The handler discarded it: no client got the note.
+    assert _types(healthy) == ["CONNECTED", "TEST"]
+    assert returned is True and dropped.close_written == [1011]
+    assert hub.connection_count == 1
+    assert pending == []
+
+
+def test_a_client_lost_before_its_connected_frame_leaves_the_hub():
+    # connect() adds a client to the hub before it sends CONNECTED, and
+    # handle_client's cleanup does not cover that send. A client whose
+    # CONNECTED send failed, or whose connect was cancelled during it, used
+    # to stay in the hub with its departure until a later broadcast failed
+    # on it.
+    async def scenario():
+        healthy = FakeSocket()
+        hub = await _hub_with(healthy, send_timeout=0.2)
+        lost = FakeSocket(fail_from=0)
+        raised = None
+        try:
+            await handle_client(lost, hub)
+        except ConnectionResetError as exc:
+            raised = exc
+        after_failure = (hub.connection_count, len(hub._departures))
+        stalled = FakeSocket(stall_from=0)
+        connecting = asyncio.ensure_future(hub.connect(stalled))
+        await asyncio.sleep(0.05)
+        connecting.cancel()
+        try:
+            await connecting
+        except asyncio.CancelledError:
+            pass
+        after_cancel = (hub.connection_count, len(hub._departures))
+        await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
+        return raised, after_failure, after_cancel, lost, stalled, healthy, hub
+
+    raised, after_failure, after_cancel, lost, stalled, healthy, hub = asyncio.run(scenario())
+    assert isinstance(raised, ConnectionResetError)
+    assert after_failure == (1, 1)
+    assert after_cancel == (1, 1)
+    assert stalled.send_cancelled is True
+    # The broadcast sent nothing to either of them.
+    assert (lost.send_calls, stalled.send_calls) == (1, 1)
+    assert _types(healthy) == ["CONNECTED", "TEST"]
+    assert hub._closing == set()
     assert hub.connection_count == 1
 
 

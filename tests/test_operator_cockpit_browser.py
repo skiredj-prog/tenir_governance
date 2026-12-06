@@ -516,6 +516,57 @@ def test_a_lost_connection_stops_every_request_that_carries_the_token(browser, t
     assert listener.requests == []
 
 
+def test_a_page_the_server_dropped_for_falling_behind_says_so_and_stops(cockpit_origin, browser):
+    # The hub drops a client that does not take broadcast frames in time and
+    # closes it with code 1011 and the reason "Client did not keep up".
+    # Chromium reads too fast to be dropped here, so the stream goes through
+    # Playwright's WebSocket route: the handshake reaches the real server,
+    # and the test closes the page's side with that code and reason.
+    page = browser.new_page(viewport={"width": 1440, "height": 1100})
+    page.set_default_timeout(15000)
+    routes = []
+
+    def through_to_server(ws):
+        ws.connect_to_server()
+        routes.append(ws)
+
+    page.route_web_socket("**/ws/vps", through_to_server)
+    sent: list[tuple[float, str]] = []
+    page.on("request", lambda request: sent.append((time.time(), request.url)) if "/api/" in request.url else None)
+    page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+    _connect(page)
+    page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    assert len(routes) == 1
+    routes[0].close(code=1011, reason="Client did not keep up")
+    dropped = time.time()
+    page.wait_for_function("() => document.getElementById('wsLbl').textContent === 'stopped'")
+    hint = page.locator("#connHint").inner_text()
+    assert hint == (
+        "The server dropped this page because it fell behind the live stream "
+        '(code 1011, reason "Client did not keep up"). '
+        "Automatic requests are stopped. Press Apply to reconnect."
+    ), hint
+    # The server is running: the page does not send the operator to check it.
+    assert "R5 server is running" not in hint
+    # The reason is text, not markup.
+    assert page.locator("#connHint *").count() == 0
+    page.wait_for_timeout(7000)  # longer than the poll period and the first retry delay
+    assert [url for at, url in sent if at > dropped] == []
+    assert len(routes) == 1
+    _shot(page, "ch10_dropped_for_falling_behind.png")
+    # Apply reconnects.
+    page.click("#btnApplyConn")
+    page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+    )
+    assert len(routes) == 2
+    page.close()
+
+
 def test_a_ledger_value_that_cannot_be_converted_hides_nothing(cockpit_origin, browser):
     hostile = {"toString": 1, "valueOf": 1}
     entries = [
@@ -678,35 +729,88 @@ def test_a_token_the_page_cannot_send_is_refused_before_any_request(cockpit_orig
     page.close()
 
 
-def test_a_reply_held_across_apply_is_ignored_and_the_entry_stays_in_the_ledger(cockpit_origin, browser):
+# What the page says about a reply, or a failed request, that it drops after
+# the session changed. Neither Apply nor emptying the Bearer field cancels a
+# request already sent, so the message names both and blames neither.
+STALE_REPLY = (
+    "Reply ignored after the session changed (Apply or a cleared token); "
+    "the server may have processed the request."
+)
+STALE_NO_REPLY = (
+    "No reply came before the session changed (Apply or a cleared token); "
+    "the server may have processed the request."
+)
+
+
+def test_a_reply_held_across_apply_or_a_cleared_token_is_ignored_and_the_entry_stays_in_the_ledger(
+    cockpit_origin, browser
+):
     page = browser.new_page(viewport={"width": 1440, "height": 1100})
     page.set_default_timeout(15000)
     page.goto(cockpit_origin + "/", wait_until="domcontentloaded")
+
+    def connected():
+        page.wait_for_function(
+            "() => document.getElementById('connHint').textContent.startsWith('Connected')"
+        )
+        page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+
+    def adjudication_error():
+        page.wait_for_function("() => document.querySelector('#adjDetail .err-box') !== null")
+        return page.locator("#adjDetail").inner_text()
+
     _connect(page)
-    page.wait_for_function(
-        "() => document.getElementById('connHint').textContent.startsWith('Connected')"
-    )
-    page.wait_for_function("() => document.getElementById('wsDot').classList.contains('live')")
+    connected()
     held = []
 
     def hold(route):
         # The server receives and records the adjudication now; only its
-        # reply to the page is held until after the next Apply.
+        # reply to the page is held until the session has changed.
         held.append((route, route.fetch()))
 
     page.route("**/api/v1/adjudicate", hold)
     before = _entry_count(page, cockpit_origin)
+
+    # Across a new Apply.
     page.click("#adjBtn")
     _wait_until(page, lambda: held)
     page.click("#btnApplyConn")
-    route, response = held[0]
+    route, response = held.pop()
     route.fulfill(response=response)
-    page.wait_for_function("() => document.getElementById('adjDetail').innerText.length > 0")
-    detail = page.locator("#adjDetail").inner_text()
-    assert "Reply ignored after a new Apply" in detail
-    assert "may have processed the request" in detail
+    detail = adjudication_error()
+    assert detail == STALE_REPLY, detail
     assert "cancelled" not in detail
     assert _entry_count(page, cockpit_origin) == before + 1
+
+    # Across an emptied Bearer field, which is not an Apply.
+    connected()
+    page.click("#adjBtn")
+    _wait_until(page, lambda: held)
+    page.fill("#jwtInp", "")
+    page.wait_for_function(
+        "() => document.getElementById('connHint').textContent === 'API token cleared. Paste it and press Apply.'"
+    )
+    route, response = held.pop()
+    route.fulfill(response=response)
+    detail = adjudication_error()
+    assert detail == STALE_REPLY, detail
+    assert _entry_count(page, cockpit_origin) == before + 2
+
+    # A request that fails after the session changed gets the no-reply text,
+    # and does not stop the new session.
+    page.unroute("**/api/v1/adjudicate")
+    page.route("**/api/v1/adjudicate", lambda route: held.append((route, None)))
+    _connect(page)
+    connected()
+    page.click("#adjBtn")
+    _wait_until(page, lambda: held)
+    page.click("#btnApplyConn")
+    route, _ = held.pop()
+    route.abort()
+    detail = adjudication_error()
+    assert detail == STALE_NO_REPLY, detail
+    connected()
+    assert "Automatic retries are stopped" not in page.locator("#connHint").inner_text()
     page.unroute("**/api/v1/adjudicate")
     page.close()
 
@@ -803,6 +907,18 @@ def test_emptying_the_bearer_field_stops_every_request_that_carries_the_token(co
     page.wait_for_function(
         "() => document.getElementById('connHint').textContent.startsWith('Connected')"
     )
+    # The next automatic poll is answered by the server now, but its reply
+    # reaches the page only after the field is emptied.
+    held = []
+
+    def hold_one(route):
+        if held:
+            route.continue_()
+        else:
+            held.append((route, route.fetch()))
+
+    page.route("**/api/v1/state", hold_one)
+    _wait_until(page, lambda: held)
     # A token edited to another value still waits for Apply.
     page.click("#jwtInp")
     page.keyboard.press("End")
@@ -819,9 +935,17 @@ def test_emptying_the_bearer_field_stops_every_request_that_carries_the_token(co
     assert page.evaluate("() => st.ws === null && session.token === ''")
     assert page.locator("#wsLbl").inner_text() == "token required"
     assert "live" not in (page.get_attribute("#wsDot", "class") or "")
+    # The held reply is a 200 with the server state; it must not bring back
+    # "Connected" over the cleared hint.
+    route, response = held[0]
+    assert response.status == 200
+    route.fulfill(response=response)
+    page.wait_for_timeout(1500)
+    assert page.locator("#connHint").inner_text() == "API token cleared. Paste it and press Apply."
     page.wait_for_timeout(11000)  # two poll periods
     assert [url for at, url in sent if at > cleared] == []
     assert page.locator("#connHint").inner_text() == "API token cleared. Paste it and press Apply."
+    page.unroute("**/api/v1/state")
     page.close()
 
 

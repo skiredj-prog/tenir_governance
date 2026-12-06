@@ -115,7 +115,8 @@ async def lifespan(app: FastAPI):
     if neo4j_pass and _is_placeholder_secret(neo4j_pass):
         raise RuntimeError(
             "NEO4J_PASSWORD still holds the .env.example placeholder. "
-            "Generate a random password, or leave it empty to run without the graph."
+            "Generate a random password (or, when you start the server directly, "
+            "not with docker compose, leave it empty to run without the graph)."
         )
 
     try:

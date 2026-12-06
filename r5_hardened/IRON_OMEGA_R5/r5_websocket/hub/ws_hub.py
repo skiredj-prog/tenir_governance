@@ -244,6 +244,12 @@ class WebSocketHub:
         Returns a future resolved when ``ws`` leaves the hub. Its result is
         the task that closes ``ws`` when a broadcast dropped it, and None
         when it left otherwise (disconnect).
+
+        If the CONNECTED frame cannot be sent (the client went away, or the
+        caller was cancelled), ``ws`` is taken out of the hub before the
+        error is raised again: handle_client has not reached its own
+        cleanup yet, so nothing else would remove it before a broadcast
+        failed on it.
         """
         await ws.accept(subprotocol=subprotocol)
         async with self._lock:
@@ -252,11 +258,17 @@ class WebSocketHub:
             self._departures[ws] = departure
         logger.info(f"[R5-WS] Client connected. Total: {len(self._connections)}")
         # Send current state snapshot on connect
-        await ws.send_text(build_frame("CONNECTED", {
-            "connection_id": str(uuid4()),
-            "active_connections": len(self._connections),
-            "protocol_version": "R5.1",
-        }, self._sequence))
+        try:
+            await ws.send_text(build_frame("CONNECTED", {
+                "connection_id": str(uuid4()),
+                "active_connections": len(self._connections),
+                "protocol_version": "R5.1",
+            }, self._sequence))
+        except BaseException:
+            async with self._lock:
+                self._remove(ws)
+            logger.info(f"[R5-WS] Client lost before CONNECTED. Total: {len(self._connections)}")
+            raise
         return departure
 
     def _remove(self, ws: WebSocket, closing: Optional["asyncio.Task"] = None) -> None:

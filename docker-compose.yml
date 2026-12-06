@@ -11,8 +11,9 @@
 # With Neo4j graph features enabled:
 #   Set NEO4J_PASSWORD in .env before enabling the graph profile, then run:
 #   docker compose --profile graph up -d --build
-#   The neo4j service starts with any non-empty NEO4J_PASSWORD, the placeholder
-#   included; only tenir-middleware refuses the placeholder.
+#   The neo4j service starts with any NEO4J_PASSWORD that Neo4j accepts (8
+#   characters or more, according to the Neo4j image documentation; not run
+#   here), the placeholder included; only tenir-middleware refuses the placeholder.
 
 services:
 
@@ -71,7 +72,7 @@ services:
       - "127.0.0.1:7474:7474"
       - "127.0.0.1:7687:7687"
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env for the graph profile}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env (required even without the graph profile)}
       NEO4J_PLUGINS: '["apoc"]'
     volumes:
       - neo4j-data:/data
