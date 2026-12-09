@@ -224,6 +224,12 @@ deterministically. No GPU, no Ollama, no network required.
 # a TLS-enabled peer endpoint; the HTTP API examples above are local API examples,
 # not valid PEER_NODES values.
 
+# Each node binds 127.0.0.1:8000 and is reached only through its TLS endpoint
+# (https://<node>:8443, a proxy on the same host that forwards to 127.0.0.1:8000).
+# Never publish port 8000 itself: every request carries the shared bearer token,
+# which plain HTTP sends across the network in clear.
+# One server process per node and per ledger: a second process on the same
+# LEDGER_PATH, such as a second uvicorn worker, refuses to start.
 # Each node accepts only the Host names it knows: list the names peers use to call it.
 # Without them, the epoch check gets 400 'Host not allowed' and is logged as an error.
 # Multi-node stays restricted to development and test while FM-20 is open.
@@ -231,17 +237,17 @@ deterministically. No GPU, no Ollama, no network required.
 # Run each node from r5_hardened/IRON_OMEGA_R5, as in step 4.
 export TENIR_ALLOWED_HOSTS=node1
 export PEER_NODES=https://node2:8443,https://node3:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000 --no-proxy-headers
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 
 # Node 2
 export TENIR_ALLOWED_HOSTS=node2
 export PEER_NODES=https://node1:8443,https://node3:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000 --no-proxy-headers
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 
 # Node 3
 export TENIR_ALLOWED_HOSTS=node3
 export PEER_NODES=https://node1:8443,https://node2:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000 --no-proxy-headers
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 When an epoch (100 entries) is sealed, all nodes automatically broadcast

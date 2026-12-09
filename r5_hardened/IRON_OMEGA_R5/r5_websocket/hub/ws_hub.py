@@ -199,6 +199,49 @@ BROADCAST_SEND_TIMEOUT_SECONDS = 2.0
 # 1011: the server ends the connection because of a condition it met.
 DROPPED_CLIENT_CLOSE_CODE = 1011
 
+# What one client may send. The cockpit and the VPS page send nothing over
+# the socket; PING, OPERATOR_NOTE and REQUEST_TRANSITION are small JSON
+# objects. A message longer than this many characters (or bytes, for a
+# binary frame) closes the connection with 1009. uvicorn has already read
+# the whole message by then: its own limit (--ws-max-size, 16 MiB by
+# default) is what bounds that read.
+MAX_CLIENT_MESSAGE_SIZE = 4096
+# Messages are counted against a budget of CLIENT_MESSAGE_BURST, refilled at
+# CLIENT_MESSAGES_PER_SECOND. A client that sends faster is closed with 1008,
+# so one token holder cannot make the hub broadcast OPERATOR_NOTE frames to
+# every client at the rate it sends them.
+CLIENT_MESSAGE_BURST = 10
+CLIENT_MESSAGES_PER_SECOND = 2.0
+# 1009: message too big. 1008: policy violation (here, the send rate).
+MESSAGE_TOO_BIG_CLOSE_CODE = 1009
+TOO_MANY_MESSAGES_CLOSE_CODE = 1008
+
+
+class MessageBudget:
+    """Token bucket for the messages one client sends."""
+
+    def __init__(
+        self,
+        burst: int = CLIENT_MESSAGE_BURST,
+        per_second: float = CLIENT_MESSAGES_PER_SECOND,
+        clock=time.monotonic,
+    ) -> None:
+        self._burst = float(burst)
+        self._per_second = per_second
+        self._clock = clock
+        self._tokens = float(burst)
+        self._last = clock()
+
+    def take(self) -> bool:
+        """Spend one message; False when the budget is empty."""
+        now = self._clock()
+        self._tokens = min(self._burst, self._tokens + max(0.0, now - self._last) * self._per_second)
+        self._last = now
+        if self._tokens < 1.0:
+            return False
+        self._tokens -= 1.0
+        return True
+
 
 async def _send_text(ws: WebSocket, frame: str) -> None:
     await ws.send_text(frame)
@@ -455,8 +498,14 @@ async def handle_client(
     Once the client is no longer in the hub (a broadcast dropped it, or a
     reply to it failed), nothing it sends is handled: no OPERATOR_NOTE is
     broadcast, no PING is answered, and the loop ends.
+
+    A message over MAX_CLIENT_MESSAGE_SIZE, or one past the client's
+    MessageBudget, is not handled: the client leaves the hub and is closed
+    with 1009 or 1008.
     """
     departure = await hub.connect(ws, subprotocol=subprotocol)
+    budget = MessageBudget()
+    refusal: Optional[tuple] = None
     try:
         while True:
             message = await _next_message(ws, departure)
@@ -464,7 +513,14 @@ async def handle_client(
                 break
             if message["type"] == "websocket.disconnect":
                 raise WebSocketDisconnect(message.get("code", 1000))
+            if not budget.take():
+                refusal = (TOO_MANY_MESSAGES_CLOSE_CODE, "Too many messages")
+                break
             raw = message.get("text")
+            size = len(raw) if raw is not None else len(message.get("bytes") or b"")
+            if size > MAX_CLIENT_MESSAGE_SIZE:
+                refusal = (MESSAGE_TOO_BIG_CLOSE_CODE, "Message too big")
+                break
             # Client input never raises out of this loop: a binary frame,
             # invalid or too deeply nested JSON, or a frame that is not an
             # object is answered with ERROR and the socket stays open.
@@ -524,6 +580,14 @@ async def handle_client(
         # handler returns, before that close frame is written, so return
         # only once the close has ended.
         await asyncio.wait({closing})
+    elif refusal is not None:
+        # Out of the hub first, so no broadcast waits on this client while
+        # the close waits, like any close, for a client that stopped reading.
+        try:
+            await ws.close(code=refusal[0], reason=refusal[1])
+        except Exception as exc:
+            logger.debug(f"[R5-WS] Close of a refused client ended: {exc!r}")
+        logger.info(f"[R5-WS] Client closed: {refusal[1]}.")
 
 
 # ─── SINGLETON ────────────────────────────────────────────────────────────────

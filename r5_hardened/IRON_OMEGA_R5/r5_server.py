@@ -13,6 +13,8 @@ repository root, after python -m pip install -e '.[r5]' and with the variables
 of docs/GETTING_STARTED.md set:
   PYTHONPATH=r5_hardened/IRON_OMEGA_R5 uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
   Then open http://127.0.0.1:8000/
+  Run one process per ledger: a second process (for example a second uvicorn
+  worker from --workers) finds the ledger lock taken and refuses to start.
 
 Environment variables:
   NEO4J_URI          bolt://localhost:7687
@@ -89,6 +91,41 @@ _PLACEHOLDER_SECRET_MARKER = "replace-with"
 
 def _is_placeholder_secret(value: str) -> bool:
     return _PLACEHOLDER_SECRET_MARKER in value.strip().lower()
+
+
+# The used oath nonces and the current mode live in this process's memory,
+# rebuilt from the ledger at start, and the ledger file has no lock of its
+# own. Two processes on one ledger would each accept the same oath once and
+# write interleaved hash chains. The lock file below is held for the life of
+# the process, so a second process (a second uvicorn worker, or a second
+# server started on the same LEDGER_PATH) refuses to start.
+def _acquire_ledger_lock(ledger_path: str):
+    lock_path = Path(f"{ledger_path}.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise RuntimeError(
+            f"Another process holds the ledger lock {lock_path}. Run one server "
+            "process per ledger: no --workers above 1, and no second server on "
+            "the same LEDGER_PATH."
+        ) from None
+    return handle
+
+
+def _release_ledger_lock(handle) -> None:
+    # Closing the file releases the lock on every platform.
+    handle.close()
 
 
 @asynccontextmanager
@@ -168,6 +205,21 @@ async def lifespan(app: FastAPI):
         )
     if _is_placeholder_secret(oath_secret):
         raise RuntimeError("OATH_SECRET still holds the .env.example placeholder. Generate a random secret.")
+    ledger_lock = _acquire_ledger_lock(ledger_path)
+    try:
+        async with _holding_ledger(app, ledger_path, oath_secret):
+            yield
+    finally:
+        _release_ledger_lock(ledger_lock)
+
+    # Shutdown
+    await db_shutdown()
+    logger.info("[R5] Shutdown complete")
+
+
+@asynccontextmanager
+async def _holding_ledger(app: FastAPI, ledger_path: str, oath_secret: str):
+    """The part of the start that runs with the ledger lock held."""
     ledger = get_ledger(ledger_path)
     used_nonces = ledger.recover_used_nonces()
     ceremony = get_ceremony(oath_secret, used_nonces=used_nonces)
@@ -223,10 +275,6 @@ async def lifespan(app: FastAPI):
 
     logger.info("[R5] IRON OMEGA R5 ready")
     yield
-
-    # Shutdown
-    await db_shutdown()
-    logger.info("[R5] Shutdown complete")
 
 
 # ─── HOST ALLOWLIST ───────────────────────────────────────────────────────────
@@ -357,6 +405,81 @@ class HostAllowlistMiddleware:
         await response(scope, receive, send)
 
 
+# ─── REQUEST BODY LIMIT ───────────────────────────────────────────────────────
+
+# The largest body a client of this API sends is a schema 1.2 runtime object
+# (the quickstart example is under 2 KB). Routes parse their body before the
+# bearer check runs, so this limit is what bounds the memory a client without
+# the token can make one request use.
+MAX_REQUEST_BODY_BYTES = 64 * 1024
+
+
+def _too_large_response() -> PlainTextResponse:
+    return PlainTextResponse(
+        "Request body too large", status_code=413, headers={"Cache-Control": "no-store"}
+    )
+
+
+class RequestBodyLimitMiddleware:
+    """Refuse an HTTP request body larger than ``max_bytes`` with 413.
+
+    A declared Content-Length above the limit, or one that is not a plain
+    number, is refused before any byte of the body is read. A body sent
+    without a length (chunked) is counted as it arrives: once it passes the
+    limit the client gets 413, the application is told the client left, and
+    whatever the application still sends is dropped.
+    """
+
+    def __init__(self, app, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    def _declared_too_large(self, scope) -> bool:
+        for key, value in scope.get("headers") or ():
+            if key.lower() != b"content-length":
+                continue
+            text = value.decode("latin-1").strip()
+            if not text.isdigit() or not text.isascii() or int(text) > self.max_bytes:
+                return True
+        return False
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        if self._declared_too_large(scope):
+            await _too_large_response()(scope, receive, send)
+            return
+
+        received = 0
+        refused = False
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received, refused
+            if refused:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    refused = True
+                    if not response_started:
+                        await _too_large_response()(scope, receive, send)
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message):
+            nonlocal response_started
+            if refused:
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        await self.app(scope, limited_receive, guarded_send)
+
+
 # ─── APP ──────────────────────────────────────────────────────────────────────
 
 app = FastAPI(
@@ -376,6 +499,9 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
 )
+# Middleware added later runs earlier. Order of a request: Host check, then
+# the body limit, then CORS, then the route.
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
 # Added last, so it runs first: a refused Host never reaches CORS or a route.
 _ALLOWED_HOSTS = _parse_allowed_hosts(os.getenv("TENIR_ALLOWED_HOSTS", ""))
 app.add_middleware(HostAllowlistMiddleware, allowed_hosts=_ALLOWED_HOSTS)

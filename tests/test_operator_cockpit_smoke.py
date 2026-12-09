@@ -637,7 +637,8 @@ def test_binary_or_deeply_nested_frames_get_an_error_and_the_socket_stays_open(c
         assert socket.receive_json()["type"] == "CONNECTED"
         socket.send_bytes(b"\x00\x01binary")
         assert socket.receive_json()["type"] == "ERROR"
-        socket.send_text("[" * 200000)
+        # Deeper than json's recursion limit, and under MAX_CLIENT_MESSAGE_SIZE.
+        socket.send_text("[" * 4000)
         assert socket.receive_json()["type"] == "ERROR"
         socket.send_text('{"type":"PING","payload":{}}')
         assert socket.receive_json()["type"] == "PONG"
@@ -865,3 +866,211 @@ def test_restart_takes_the_ledger_mode_and_logs_an_ignored_tenir_mode(client, tm
         assert warnings == []
     else:
         assert warnings == [f"[R5] Mode {recorded} recovered from the ledger; TENIR_MODE={configured} is ignored."]
+
+
+# ─── Round 7 of the review of #148: resource limits and one process ─────────
+
+
+def _too_large_body(size):
+    """A JSON body of exactly ``size`` bytes."""
+    head, tail = '{"raw_input":"', '"}'
+    return (head + "a" * (size - len(head) - len(tail)) + tail).encode("ascii")
+
+
+@pytest.mark.parametrize("with_token", [False, True])
+def test_a_body_over_the_limit_is_413_before_the_token_check(client, with_token):
+    # Routes parse their body before require_api_token runs: without this
+    # limit a client with no token chose how much memory one request took.
+    headers = {"Content-Type": "application/json"}
+    if with_token:
+        headers.update(_auth())
+    body = _too_large_body(r5_server.MAX_REQUEST_BODY_BYTES + 1)
+    response = client.post("/api/v1/adjudicate", content=body, headers=headers)
+    assert response.status_code == 413
+    assert response.text == "Request body too large"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_a_body_at_the_limit_still_reaches_the_token_check(client):
+    body = _too_large_body(r5_server.MAX_REQUEST_BODY_BYTES)
+    response = client.post(
+        "/api/v1/adjudicate", content=body, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 401
+
+
+def test_a_body_sent_without_a_length_is_counted_and_refused(client):
+    chunk = b"a" * 8192
+    count = r5_server.MAX_REQUEST_BODY_BYTES // len(chunk) + 2
+
+    def chunks():
+        yield b'{"raw_input":"'
+        for _ in range(count):
+            yield chunk
+        yield b'"}'
+
+    response = client.post(
+        "/api/v1/adjudicate",
+        content=chunks(),
+        headers={"Content-Type": "application/json", **_auth()},
+    )
+    assert response.status_code == 413
+    assert response.text == "Request body too large"
+
+
+def _run_body_limit(headers, chunks, max_bytes=16):
+    """Drive RequestBodyLimitMiddleware directly; return (sent, app_saw)."""
+    import asyncio
+
+    app_saw = {"called": False, "messages": []}
+
+    async def app(scope, receive, send):
+        app_saw["called"] = True
+        while True:
+            message = await receive()
+            app_saw["messages"].append(message["type"])
+            if message["type"] != "http.request" or not message.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"app reply"})
+
+    inbox = [
+        {"type": "http.request", "body": part, "more_body": index < len(chunks) - 1}
+        for index, part in enumerate(chunks)
+    ]
+    sent = []
+
+    async def receive():
+        return inbox.pop(0) if inbox else {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": headers}
+    middleware = r5_server.RequestBodyLimitMiddleware(app, max_bytes=max_bytes)
+    asyncio.run(middleware(scope, receive, send))
+    return sent, app_saw
+
+
+@pytest.mark.parametrize("length", [b"17", b"abc", b"-1", b"1e3", "١٢".encode("utf-8")])
+def test_a_declared_length_over_the_limit_or_not_a_number_is_refused_unread(length):
+    sent, app_saw = _run_body_limit([(b"content-length", length)], [b"x"])
+    assert app_saw["called"] is False
+    assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 413
+
+
+def test_a_stream_past_the_limit_gets_one_413_and_the_app_reply_is_dropped():
+    sent, app_saw = _run_body_limit([], [b"0123456789", b"0123456789", b"tail"])
+    assert app_saw["messages"] == ["http.request", "http.disconnect"]
+    assert [m["type"] for m in sent] == ["http.response.start", "http.response.body"]
+    assert sent[0]["status"] == 413
+    assert b"app reply" not in b"".join(m.get("body", b"") for m in sent)
+
+
+def test_a_body_within_the_limit_reaches_the_app_unchanged():
+    sent, app_saw = _run_body_limit([(b"content-length", b"16")], [b"01234567", b"89abcdef"])
+    assert app_saw["messages"] == ["http.request", "http.request"]
+    assert sent[0]["status"] == 200 and sent[1]["body"] == b"app reply"
+
+
+def test_a_second_server_on_the_same_ledger_refuses_to_start(tmp_path):
+    code = (
+        "import asyncio\n"
+        "from r5_hardened.IRON_OMEGA_R5 import r5_server\n"
+        "async def main():\n"
+        "    async with r5_server.lifespan(r5_server.app):\n"
+        "        print('started')\n"
+        "asyncio.run(main())\n"
+    )
+    held = r5_server._acquire_ledger_lock(str(tmp_path / "ledger.jsonl"))
+    try:
+        refused = _run_server_code(tmp_path, {}, code)
+    finally:
+        r5_server._release_ledger_lock(held)
+    assert refused.returncode != 0
+    assert "Another process holds the ledger lock" in refused.stderr
+    assert "no --workers above 1" in refused.stderr
+    assert "started" not in refused.stdout
+    # Once the first holder is gone the same ledger starts again.
+    started = _run_server_code(tmp_path, {}, code)
+    assert started.returncode == 0, started.stderr
+    assert "started" in started.stdout
+
+
+def test_two_uvicorn_workers_on_one_ledger_cannot_both_serve(tmp_path):
+    # With --workers 2 each worker held its own nonces and mode: one oath was
+    # accepted once per worker, and their appends forked the hash chain.
+    import socket as socket_module
+    import subprocess
+    import time
+
+    with socket_module.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = dict(os.environ)
+    env["LEDGER_PATH"] = str(tmp_path / "ledger.jsonl")
+    env["PYTHONPATH"] = str(_R5_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    log_path = tmp_path / "uvicorn.log"
+    with open(log_path, "w") as log:
+        process = subprocess.Popen(
+            [
+                sys.executable, "-m", "uvicorn", "r5_hardened.IRON_OMEGA_R5.r5_server:app",
+                "--host", "127.0.0.1", "--port", str(port), "--workers", "2",
+            ],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                if "Another process holds the ledger lock" in log_path.read_text():
+                    break
+                time.sleep(0.1)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+    output = log_path.read_text()
+    assert "Another process holds the ledger lock" in output
+    assert output.count("[R5] IRON OMEGA R5 ready") <= 1
+
+
+def test_a_websocket_message_at_the_size_limit_is_handled_and_one_over_is_closed_1009(client):
+    from fastapi import WebSocketDisconnect
+    from r5_websocket.hub import ws_hub as hub_module
+
+    limit = hub_module.MAX_CLIENT_MESSAGE_SIZE
+    ping = '{"type":"PING","payload":{"pad":"%s"}}'
+    at_limit = ping % ("x" * (limit - len(ping % "")))
+    assert len(at_limit) == limit
+    with client.websocket_connect("/ws/vps", subprotocols=[_ws_protocol(TOKEN)]) as socket:
+        assert socket.receive_json()["type"] == "CONNECTED"
+        socket.send_text(at_limit)
+        assert socket.receive_json()["type"] == "PONG"
+        socket.send_text(at_limit + " ")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            socket.receive_json()
+    assert closed.value.code == 1009
+
+
+def test_a_websocket_client_sending_faster_than_its_budget_is_closed_1008(client):
+    from fastapi import WebSocketDisconnect
+    from r5_websocket.hub import ws_hub as hub_module
+
+    sent = 4 * hub_module.CLIENT_MESSAGE_BURST
+    pongs = 0
+    with client.websocket_connect("/ws/vps", subprotocols=[_ws_protocol(TOKEN)]) as socket:
+        assert socket.receive_json()["type"] == "CONNECTED"
+        for _ in range(sent):
+            socket.send_text('{"type":"PING","payload":{}}')
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                assert socket.receive_json()["type"] == "PONG"
+                pongs += 1
+    assert closed.value.code == 1008
+    assert hub_module.CLIENT_MESSAGE_BURST <= pongs < sent

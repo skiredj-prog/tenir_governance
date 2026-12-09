@@ -51,6 +51,7 @@ services:
         required: false   # middleware starts and degrades gracefully without Neo4j
     # --no-proxy-headers: no proxy sits in front, so uvicorn does not take the
     # client address or scheme from X-Forwarded-* headers a client sends.
+    # One process per ledger: no --workers (a second worker refuses to start).
     command: >
       uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app
         --host 0.0.0.0

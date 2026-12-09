@@ -503,3 +503,100 @@ def test_frames_reach_one_client_in_sequence_order_while_its_socket_is_paused():
     received, hub = asyncio.run(scenario())
     assert received == [1, 2, 3]
     assert hub.connection_count == 1
+
+
+# ─── Round 7: what one client may send ───────────────────────────────────────
+
+
+def test_the_message_budget_allows_a_burst_then_refills_at_its_rate():
+    now = [100.0]
+    budget = ws_hub.MessageBudget(burst=3, per_second=2.0, clock=lambda: now[0])
+    assert [budget.take() for _ in range(4)] == [True, True, True, False]
+    now[0] += 0.5  # one message's worth
+    assert [budget.take(), budget.take()] == [True, False]
+    now[0] += 60.0  # never more than the burst
+    assert [budget.take() for _ in range(4)] == [True, True, True, False]
+    now[0] -= 10.0  # a clock that goes back gives nothing
+    assert budget.take() is False
+
+
+def _no_refill(monkeypatch):
+    real = ws_hub.MessageBudget
+    monkeypatch.setattr(
+        ws_hub, "MessageBudget", lambda: real(burst=ws_hub.CLIENT_MESSAGE_BURST, per_second=0.0)
+    )
+
+
+def test_a_client_past_its_budget_leaves_the_hub_before_its_close_waits(monkeypatch):
+    _no_refill(monkeypatch)
+
+    async def scenario():
+        sender, healthy = BufferedSocket(), FakeSocket()
+        hub = await _hub_with(healthy)
+        handler = asyncio.ensure_future(handle_client(sender, hub))
+        while hub.connection_count < 2:
+            await asyncio.sleep(0.01)
+        for _ in range(ws_hub.CLIENT_MESSAGE_BURST):
+            sender.inbox.put_nowait(_text({"type": "PING", "payload": {}}))
+        while _types(sender).count("PONG") < ws_hub.CLIENT_MESSAGE_BURST:
+            await asyncio.sleep(0.01)
+        # The client stops reading, then sends one message too many.
+        sender.pause()
+        sender.inbox.put_nowait(_text({"type": "PING", "payload": {}}))
+        while not sender.closed:
+            await asyncio.sleep(0.01)
+        in_hub_while_close_waits = hub.connection_count
+        await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=MARGIN)
+        sender.resume()
+        await asyncio.wait_for(handler, timeout=MARGIN)
+        return in_hub_while_close_waits, sender, healthy, hub
+
+    in_hub, sender, healthy, hub = asyncio.run(scenario())
+    assert in_hub == 1
+    assert sender.close_written == [ws_hub.TOO_MANY_MESSAGES_CLOSE_CODE] == [1008]
+    assert _types(sender).count("PONG") == ws_hub.CLIENT_MESSAGE_BURST
+    assert _types(healthy) == ["CONNECTED", "TEST"]
+    assert hub.connection_count == 1
+
+
+def test_a_flood_of_notes_reaches_other_clients_at_most_burst_times(monkeypatch):
+    _no_refill(monkeypatch)
+
+    async def scenario():
+        sender, healthy = BufferedSocket(), FakeSocket()
+        hub = await _hub_with(healthy)
+        handler = asyncio.ensure_future(handle_client(sender, hub))
+        while hub.connection_count < 2:
+            await asyncio.sleep(0.01)
+        for n in range(5 * ws_hub.CLIENT_MESSAGE_BURST):
+            sender.inbox.put_nowait(_text({"type": "OPERATOR_NOTE", "payload": {"note": f"n{n}"}}))
+        await asyncio.wait_for(handler, timeout=MARGIN)
+        return sender, healthy, hub
+
+    sender, healthy, hub = asyncio.run(scenario())
+    notes = _types(healthy).count("OPERATOR_NOTE_BROADCAST")
+    assert notes == ws_hub.CLIENT_MESSAGE_BURST
+    assert sender.close_written == [1008]
+    assert hub.connection_count == 1
+
+
+def test_a_message_over_the_size_limit_closes_its_client_with_1009():
+    limit = ws_hub.MAX_CLIENT_MESSAGE_SIZE
+
+    async def scenario():
+        sender, healthy = BufferedSocket(), FakeSocket()
+        hub = await _hub_with(healthy)
+        handler = asyncio.ensure_future(handle_client(sender, hub))
+        while hub.connection_count < 2:
+            await asyncio.sleep(0.01)
+        sender.inbox.put_nowait({"type": "websocket.receive", "text": " " * (limit - 2) + "{}"})
+        sender.inbox.put_nowait({"type": "websocket.receive", "bytes": b"\x00" * (limit + 1)})
+        await asyncio.wait_for(handler, timeout=MARGIN)
+        return sender, hub
+
+    sender, hub = asyncio.run(scenario())
+    # The message at the limit is handled (an object with no type), the
+    # binary one over it is not.
+    assert _types(sender) == ["CONNECTED", "ERROR"]
+    assert sender.close_written == [ws_hub.MESSAGE_TOO_BIG_CLOSE_CODE] == [1009]
+    assert hub.connection_count == 1
