@@ -206,12 +206,17 @@ DROPPED_CLIENT_CLOSE_CODE = 1011
 # the whole message by then: its own limit (--ws-max-size, 16 MiB by
 # default) is what bounds that read.
 MAX_CLIENT_MESSAGE_SIZE = 4096
-# Messages are counted against a budget of CLIENT_MESSAGE_BURST, refilled at
-# CLIENT_MESSAGES_PER_SECOND. A client that sends faster is closed with 1008,
-# so one token holder cannot make the hub broadcast OPERATOR_NOTE frames to
-# every client at the rate it sends them.
+# Each connection's messages are counted against a budget of
+# CLIENT_MESSAGE_BURST, refilled at CLIENT_MESSAGES_PER_SECOND. A connection
+# that sends faster is closed with 1008.
 CLIENT_MESSAGE_BURST = 10
 CLIENT_MESSAGES_PER_SECOND = 2.0
+# The number of connections is not bounded, so the OPERATOR_NOTE broadcasts
+# have one budget for the whole hub: NOTE_BROADCAST_BURST, refilled at
+# NOTE_BROADCASTS_PER_SECOND, whatever the number of connections that send
+# them. A note past it is not broadcast; its sender gets an ERROR frame.
+NOTE_BROADCAST_BURST = 10
+NOTE_BROADCASTS_PER_SECOND = 2.0
 # 1009: message too big. 1008: policy violation (here, the send rate).
 MESSAGE_TOO_BIG_CLOSE_CODE = 1009
 TOO_MANY_MESSAGES_CLOSE_CODE = 1008
@@ -274,6 +279,8 @@ class WebSocketHub:
         self._sequence = 0
         self._whale_threshold = 0.35   # s_score below which La Baleine is triggered
         self.send_timeout = BROADCAST_SEND_TIMEOUT_SECONDS
+        # Shared by every connection (see NOTE_BROADCAST_BURST).
+        self.note_budget = MessageBudget(burst=NOTE_BROADCAST_BURST, per_second=NOTE_BROADCASTS_PER_SECOND)
         # Background closes of dropped clients, each kept until it ends.
         self._closing: Set["asyncio.Task"] = set()
 
@@ -558,6 +565,11 @@ async def handle_client(
                 if not isinstance(author, str) or not author:
                     author = "anonymous"
                 if isinstance(note, str) and note:
+                    if not hub.note_budget.take():
+                        await hub.send_to(ws, build_frame("ERROR", {
+                            "detail": "Too many operator notes from all clients; this one was not broadcast."
+                        }, 0))
+                        continue
                     # "from" is what the client declared, not a verified identity.
                     await hub.broadcast(build_frame("OPERATOR_NOTE_BROADCAST", {
                         "note": note[:500],

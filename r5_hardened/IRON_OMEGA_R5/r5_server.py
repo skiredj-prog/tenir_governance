@@ -33,6 +33,7 @@ Environment variables:
                      e.g. http://localhost:5173); empty by default, anything else refuses to start
 """
 
+import errno
 import os
 import re
 import json
@@ -99,8 +100,15 @@ def _is_placeholder_secret(value: str) -> bool:
 # write interleaved hash chains. The lock file below is held for the life of
 # the process, so a second process (a second uvicorn worker, or a second
 # server started on the same LEDGER_PATH) refuses to start.
+# The lock file is named after the ledger's real path, so a symlink to the
+# ledger, or to its directory, names the same lock. A hard link to the
+# ledger file does not.
+def _ledger_lock_path(ledger_path: str) -> Path:
+    return Path(os.path.realpath(ledger_path) + ".lock")
+
+
 def _acquire_ledger_lock(ledger_path: str):
-    lock_path = Path(f"{ledger_path}.lock")
+    lock_path = _ledger_lock_path(ledger_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(lock_path, "a+b")
     try:
@@ -113,13 +121,15 @@ def _acquire_ledger_lock(ledger_path: str):
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as exc:
         handle.close()
-        raise RuntimeError(
-            f"Another process holds the ledger lock {lock_path}. Run one server "
-            "process per ledger: no --workers above 1, and no second server on "
-            "the same LEDGER_PATH."
-        ) from None
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK):
+            raise RuntimeError(
+                f"Another process holds the ledger lock {lock_path}. Run one server "
+                "process per ledger: no --workers above 1, and no second server on "
+                "the same LEDGER_PATH."
+            ) from None
+        raise RuntimeError(f"Could not lock the ledger at {lock_path}: {exc}") from exc
     return handle
 
 
@@ -409,9 +419,15 @@ class HostAllowlistMiddleware:
 
 # The largest body a client of this API sends is a schema 1.2 runtime object
 # (the quickstart example is under 2 KB). Routes parse their body before the
-# bearer check runs, so this limit is what bounds the memory a client without
-# the token can make one request use.
+# bearer check runs, so this limit bounds the body a client without the token
+# can make one request read. It does not bound the request headers: uvicorn
+# parses them before any middleware runs, and its httptools parser (the
+# default with uvicorn[standard]) sets no limit on their size; h11 refuses
+# headers over 16 KiB.
 MAX_REQUEST_BODY_BYTES = 64 * 1024
+# A Content-Length with more digits than this is refused without converting
+# it (int() refuses strings over 4,300 digits).
+_MAX_CONTENT_LENGTH_DIGITS = 20
 
 
 def _too_large_response() -> PlainTextResponse:
@@ -439,7 +455,12 @@ class RequestBodyLimitMiddleware:
             if key.lower() != b"content-length":
                 continue
             text = value.decode("latin-1").strip()
-            if not text.isdigit() or not text.isascii() or int(text) > self.max_bytes:
+            if (
+                not text.isascii()
+                or not text.isdigit()
+                or len(text) > _MAX_CONTENT_LENGTH_DIGITS
+                or int(text) > self.max_bytes
+            ):
                 return True
         return False
 

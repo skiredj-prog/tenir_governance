@@ -114,7 +114,7 @@ jobs:
 
 
   # ── Gate 3: R5 full test suite ────────────────────────────────────────────────
-  # 247 cases in the R5 suite step and 12 in the wired step (pytest --collect-only).
+  # 255 cases in the R5 suite step and 12 in the wired step (pytest --collect-only).
   # The job name carries no count, so adding a case does not rename the check;
   # the counts are in this comment and in the all-clear summary.
   r5-suite:
@@ -159,9 +159,9 @@ jobs:
           import xml.etree.ElementTree as ET
           # Each module must run at least this many cases, none of them skipped.
           floors = {
-              "tests.test_operator_cockpit_smoke": 140,
+              "tests.test_operator_cockpit_smoke": 147,
               "tests.test_oath_freshness": 34,
-              "tests.test_ws_hub_backpressure": 15,
+              "tests.test_ws_hub_backpressure": 16,
           }
           counts = {m: {"passed": 0, "failed": 0, "skipped": 0} for m in floors}
           root = ET.parse("gate3-r5.xml").getroot()
@@ -306,7 +306,7 @@ jobs:
           echo "  Gate 0: Policy contract      9/9 checks"
           echo "  Gate 1: Regression corpus    258 cases"
           echo "  Gate 2: Governance sprints    32 cases"
-          echo "  Gate 3: R5 suite             247 + 12 wired cases"
+          echo "  Gate 3: R5 suite             255 + 12 wired cases"
           echo "  Gate 4: R4 monitor suite      61 cases"
           echo "  Gate 5: Nomenclature          aligned"
           echo "================================================"

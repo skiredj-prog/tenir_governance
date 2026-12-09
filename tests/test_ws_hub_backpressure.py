@@ -520,11 +520,21 @@ def test_the_message_budget_allows_a_burst_then_refills_at_its_rate():
     assert budget.take() is False
 
 
+async def _until(condition, timeout=5.0):
+    """Wait for ``condition()``; fail after ``timeout`` seconds instead of hanging."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "condition not reached in time"
+        await asyncio.sleep(0.01)
+
+
 def _no_refill(monkeypatch):
     real = ws_hub.MessageBudget
-    monkeypatch.setattr(
-        ws_hub, "MessageBudget", lambda: real(burst=ws_hub.CLIENT_MESSAGE_BURST, per_second=0.0)
-    )
+
+    def frozen(burst=ws_hub.CLIENT_MESSAGE_BURST, per_second=None, clock=time.monotonic):
+        return real(burst=burst, per_second=0.0, clock=clock)
+
+    monkeypatch.setattr(ws_hub, "MessageBudget", frozen)
 
 
 def test_a_client_past_its_budget_leaves_the_hub_before_its_close_waits(monkeypatch):
@@ -534,17 +544,14 @@ def test_a_client_past_its_budget_leaves_the_hub_before_its_close_waits(monkeypa
         sender, healthy = BufferedSocket(), FakeSocket()
         hub = await _hub_with(healthy)
         handler = asyncio.ensure_future(handle_client(sender, hub))
-        while hub.connection_count < 2:
-            await asyncio.sleep(0.01)
+        await _until(lambda: hub.connection_count == 2)
         for _ in range(ws_hub.CLIENT_MESSAGE_BURST):
             sender.inbox.put_nowait(_text({"type": "PING", "payload": {}}))
-        while _types(sender).count("PONG") < ws_hub.CLIENT_MESSAGE_BURST:
-            await asyncio.sleep(0.01)
+        await _until(lambda: _types(sender).count("PONG") == ws_hub.CLIENT_MESSAGE_BURST)
         # The client stops reading, then sends one message too many.
         sender.pause()
         sender.inbox.put_nowait(_text({"type": "PING", "payload": {}}))
-        while not sender.closed:
-            await asyncio.sleep(0.01)
+        await _until(lambda: bool(sender.closed))
         in_hub_while_close_waits = hub.connection_count
         await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=MARGIN)
         sender.resume()
@@ -600,3 +607,34 @@ def test_a_message_over_the_size_limit_closes_its_client_with_1009():
     assert _types(sender) == ["CONNECTED", "ERROR"]
     assert sender.close_written == [ws_hub.MESSAGE_TOO_BIG_CLOSE_CODE] == [1009]
     assert hub.connection_count == 1
+
+
+def test_notes_from_many_connections_share_one_broadcast_budget():
+    # Each connection stays within its own budget; together they used to set
+    # the rate of the broadcasts every client receives.
+    async def scenario():
+        observer = FakeSocket()
+        hub = await _hub_with(observer)
+        hub.note_budget = ws_hub.MessageBudget(burst=ws_hub.NOTE_BROADCAST_BURST, per_second=0.0)
+        senders = [BufferedSocket() for _ in range(5)]
+        handlers = [asyncio.ensure_future(handle_client(sender, hub)) for sender in senders]
+        await _until(lambda: hub.connection_count == 1 + len(senders))
+        for n, sender in enumerate(senders):
+            for k in range(ws_hub.CLIENT_MESSAGE_BURST - 1):
+                sender.inbox.put_nowait(_text({"type": "OPERATOR_NOTE", "payload": {"note": f"{n}.{k}"}}))
+        total = len(senders) * (ws_hub.CLIENT_MESSAGE_BURST - 1)
+        await _until(
+            lambda: sum(_types(s).count("ERROR") for s in senders)
+            + _types(observer).count("OPERATOR_NOTE_BROADCAST") == total
+        )
+        for sender in senders:
+            sender.lose()
+        await asyncio.wait_for(asyncio.gather(*handlers), timeout=MARGIN)
+        return observer, senders, total
+
+    observer, senders, total = asyncio.run(scenario())
+    assert _types(observer).count("OPERATOR_NOTE_BROADCAST") == ws_hub.NOTE_BROADCAST_BURST
+    refused = sum(_types(s).count("ERROR") for s in senders)
+    assert refused == total - ws_hub.NOTE_BROADCAST_BURST
+    # Below its own budget, no sender was closed.
+    assert all(s.close_written == [] for s in senders)

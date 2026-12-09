@@ -952,7 +952,10 @@ def _run_body_limit(headers, chunks, max_bytes=16):
     return sent, app_saw
 
 
-@pytest.mark.parametrize("length", [b"17", b"abc", b"-1", b"1e3", "١٢".encode("utf-8")])
+@pytest.mark.parametrize(
+    "length",
+    [b"17", b"abc", b"-1", b"1e3", "١٢".encode("utf-8"), b"\xb2", b"1" * 30, b"0" * 21 + b"1"],
+)
 def test_a_declared_length_over_the_limit_or_not_a_number_is_refused_unread(length):
     sent, app_saw = _run_body_limit([(b"content-length", length)], [b"x"])
     assert app_saw["called"] is False
@@ -1068,9 +1071,61 @@ def test_a_websocket_client_sending_faster_than_its_budget_is_closed_1008(client
         assert socket.receive_json()["type"] == "CONNECTED"
         for _ in range(sent):
             socket.send_text('{"type":"PING","payload":{}}')
+        # At most one reply per message sent: a server that never closes
+        # fails here instead of leaving the loop waiting.
         with pytest.raises(WebSocketDisconnect) as closed:
-            while True:
+            for _ in range(sent):
                 assert socket.receive_json()["type"] == "PONG"
                 pongs += 1
     assert closed.value.code == 1008
     assert hub_module.CLIENT_MESSAGE_BURST <= pongs < sent
+
+
+def test_the_documented_limits_are_the_ones_in_the_code():
+    from r5_websocket.hub import ws_hub as hub_module
+
+    assert r5_server.MAX_REQUEST_BODY_BYTES == 64 * 1024
+    assert hub_module.MAX_CLIENT_MESSAGE_SIZE == 4096
+    assert (hub_module.CLIENT_MESSAGE_BURST, hub_module.CLIENT_MESSAGES_PER_SECOND) == (10, 2.0)
+    assert (hub_module.NOTE_BROADCAST_BURST, hub_module.NOTE_BROADCASTS_PER_SECOND) == (10, 2.0)
+
+
+def test_a_foreign_host_with_an_oversized_body_gets_400_from_the_host_check(client):
+    body = _too_large_body(r5_server.MAX_REQUEST_BODY_BYTES + 1)
+    response = client.post(
+        "/api/v1/adjudicate",
+        content=body,
+        headers={"Host": "evil.example", "Content-Type": "application/json"},
+    )
+    assert response.status_code == 400
+    assert response.text == "Host not allowed"
+
+
+def test_a_symlink_to_a_held_ledger_names_the_same_lock(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "linked-dir").symlink_to(real, target_is_directory=True)
+    (real / "link.jsonl").symlink_to(real / "ledger.jsonl")
+    held = r5_server._acquire_ledger_lock(str(real / "ledger.jsonl"))
+    try:
+        for spelling in (real / "link.jsonl", tmp_path / "linked-dir" / "ledger.jsonl"):
+            with pytest.raises(RuntimeError, match="Another process holds the ledger lock"):
+                r5_server._acquire_ledger_lock(str(spelling))
+    finally:
+        r5_server._release_ledger_lock(held)
+    again = r5_server._acquire_ledger_lock(str(real / "link.jsonl"))
+    r5_server._release_ledger_lock(again)
+
+
+def test_a_lock_error_other_than_contention_is_not_reported_as_another_process(tmp_path, monkeypatch):
+    import errno
+    import fcntl
+
+    def no_locks(fd, operation):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    with pytest.raises(RuntimeError) as refused:
+        r5_server._acquire_ledger_lock(str(tmp_path / "ledger.jsonl"))
+    assert "Could not lock the ledger" in str(refused.value)
+    assert "Another process" not in str(refused.value)
