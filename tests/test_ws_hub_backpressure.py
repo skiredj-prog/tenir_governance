@@ -151,6 +151,14 @@ def _frame(sequence):
 OLD_CLOSE_TIMEOUT = 0.2
 
 
+async def _until(condition, timeout=5.0):
+    """Wait for ``condition()``; fail after ``timeout`` seconds instead of hanging."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "condition not reached in time"
+        await asyncio.sleep(0.01)
+
+
 async def _hub_with(*sockets, send_timeout=None, close_timeout=None):
     hub = WebSocketHub()
     if send_timeout is not None:
@@ -267,8 +275,7 @@ def test_the_close_of_a_client_that_never_reads_again_ends_with_its_connection()
         stalled, healthy = BufferedSocket(), FakeSocket()
         hub = await _hub_with(healthy, send_timeout=0.2)
         handler = asyncio.ensure_future(handle_client(stalled, hub))
-        while hub.connection_count < 2:
-            await asyncio.sleep(0.01)
+        await _until(lambda: hub.connection_count >= 2)
         stalled.pause()
         await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
         started = time.monotonic()
@@ -296,8 +303,7 @@ def test_a_dropped_client_is_no_longer_handled():
         dropped, healthy = BufferedSocket(), FakeSocket()
         hub = await _hub_with(healthy, send_timeout=0.2, close_timeout=OLD_CLOSE_TIMEOUT)
         handler = asyncio.ensure_future(handle_client(dropped, hub))
-        while hub.connection_count < 2:
-            await asyncio.sleep(0.01)
+        await _until(lambda: hub.connection_count >= 2)
         dropped.pause()
         await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
         # A note that arrives as the client is dropped, then a PING after it.
@@ -363,8 +369,7 @@ def test_a_note_already_received_when_its_client_is_dropped_is_discarded():
         dropped, healthy = NoteBeforeDropSocket(note), FakeSocket()
         hub = await _hub_with(healthy, send_timeout=0.2)
         handler = asyncio.ensure_future(handle_client(dropped, hub))
-        while hub.connection_count < 2:
-            await asyncio.sleep(0.01)
+        await _until(lambda: hub.connection_count >= 2)
         dropped.fail_sends = True
         await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
         returned = True
@@ -435,8 +440,7 @@ def test_the_handler_of_a_dropped_client_returns_once_its_close_is_written():
         dropped, healthy = BufferedSocket(), FakeSocket()
         hub = await _hub_with(healthy, send_timeout=0.2, close_timeout=OLD_CLOSE_TIMEOUT)
         handler = asyncio.ensure_future(handle_client(dropped, hub))
-        while hub.connection_count < 2:
-            await asyncio.sleep(0.01)
+        await _until(lambda: hub.connection_count >= 2)
         dropped.pause()
         await asyncio.wait_for(hub.broadcast(_frame(1)), timeout=0.2 + MARGIN)
         await asyncio.sleep(OLD_CLOSE_TIMEOUT + 0.4)
@@ -520,14 +524,6 @@ def test_the_message_budget_allows_a_burst_then_refills_at_its_rate():
     assert budget.take() is False
 
 
-async def _until(condition, timeout=5.0):
-    """Wait for ``condition()``; fail after ``timeout`` seconds instead of hanging."""
-    deadline = time.monotonic() + timeout
-    while not condition():
-        assert time.monotonic() < deadline, "condition not reached in time"
-        await asyncio.sleep(0.01)
-
-
 def _no_refill(monkeypatch):
     real = ws_hub.MessageBudget
 
@@ -573,8 +569,7 @@ def test_a_flood_of_notes_reaches_other_clients_at_most_burst_times(monkeypatch)
         sender, healthy = BufferedSocket(), FakeSocket()
         hub = await _hub_with(healthy)
         handler = asyncio.ensure_future(handle_client(sender, hub))
-        while hub.connection_count < 2:
-            await asyncio.sleep(0.01)
+        await _until(lambda: hub.connection_count >= 2)
         for n in range(5 * ws_hub.CLIENT_MESSAGE_BURST):
             sender.inbox.put_nowait(_text({"type": "OPERATOR_NOTE", "payload": {"note": f"n{n}"}}))
         await asyncio.wait_for(handler, timeout=MARGIN)
@@ -594,8 +589,7 @@ def test_a_message_over_the_size_limit_closes_its_client_with_1009():
         sender, healthy = BufferedSocket(), FakeSocket()
         hub = await _hub_with(healthy)
         handler = asyncio.ensure_future(handle_client(sender, hub))
-        while hub.connection_count < 2:
-            await asyncio.sleep(0.01)
+        await _until(lambda: hub.connection_count >= 2)
         sender.inbox.put_nowait({"type": "websocket.receive", "text": " " * (limit - 2) + "{}"})
         sender.inbox.put_nowait({"type": "websocket.receive", "bytes": b"\x00" * (limit + 1)})
         await asyncio.wait_for(handler, timeout=MARGIN)

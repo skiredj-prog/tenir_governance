@@ -422,8 +422,8 @@ class HostAllowlistMiddleware:
 # bearer check runs, so this limit bounds the body a client without the token
 # can make one request read. It does not bound the request headers: uvicorn
 # parses them before any middleware runs, and its httptools parser (the
-# default with uvicorn[standard]) sets no limit on their size; h11 refuses
-# headers over 16 KiB.
+# default with uvicorn[standard]) sets no limit on their size; h11 refuses a
+# header block once more than 16 KiB of it is buffered unfinished.
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 # A Content-Length with more digits than this is refused without converting
 # it (int() refuses strings over 4,300 digits).
