@@ -8,35 +8,52 @@ Integrates all four R5 components into the V42CIron API:
   R5.3 WebSocket VPS   → /ws/vps broadcasts live trajectory to 3D VPS engine
   R5.4 Distributed Crypto → Merkle ledger with consensus broadcast
 
-Usage:
-  uvicorn r5_server:app --host 127.0.0.1 --port 8000
+Usage (loopback only — the cockpit is served from this same origin), from the
+repository root, after python -m pip install -e '.[r5]' and with the variables
+of docs/GETTING_STARTED.md set:
+  PYTHONPATH=r5_hardened/IRON_OMEGA_R5 uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+  Then open http://127.0.0.1:8000/
+  Run one process per ledger: a second process (for example a second uvicorn
+  worker from --workers) finds the ledger lock taken and refuses to start.
 
 Environment variables:
   NEO4J_URI          bolt://localhost:7687
   NEO4J_USER         neo4j
-  NEO4J_PASSWORD     <required when enabling Neo4j>
+  NEO4J_PASSWORD     <required when enabling Neo4j; the .env.example placeholder refuses to start>
   NEO4J_DATABASE     tenir
   NEO4J_SEED         true  (seed partner_a/partner_b ontology on first run)
   OLLAMA_MODEL       tenir-nsl:latest  (or "grammar" for grammar-only mode)
   OLLAMA_URL         http://localhost:11434
   LEDGER_PATH        ledger/tenir_ledger.jsonl
   OATH_SECRET        <production secret>
-  PEER_NODES         https://node2:8443,https://node3:8443 (comma-separated; valid TLS certificates required)
+  PEER_NODES         https://node2:8443,https://node3:8443 (comma-separated; valid TLS certificates required;
+                     each peer must list the name used to call it in its TENIR_ALLOWED_HOSTS)
+  TENIR_ALLOWED_HOSTS  extra host names accepted in Host (comma-separated, no port; loopback is always accepted)
+  TENIR_CORS_ORIGINS   loopback origins allowed by CORS, as a browser sends them (comma-separated,
+                     e.g. http://localhost:5173); empty by default, anything else refuses to start
 """
 
+import errno
 import os
+import re
 import json
 import logging
+import base64
 import hashlib
 import hmac
+import ipaddress
+import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional, List
+from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import FastAPI, WebSocket, HTTPException, Depends, Header
+from fastapi import FastAPI, WebSocket, HTTPException, Depends, Header, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from tenir_kernel import KernelPolicy, TenirKernel
 from tenir_kernel.schema import validate_runtime_object
@@ -68,6 +85,59 @@ logger = logging.getLogger("r5.server")
 
 # ─── LIFESPAN ─────────────────────────────────────────────────────────────────
 
+# The secrets shipped in .env.example are public. A copy left unchanged must
+# not start a server whose only access control is that token.
+_PLACEHOLDER_SECRET_MARKER = "replace-with"
+
+
+def _is_placeholder_secret(value: str) -> bool:
+    return _PLACEHOLDER_SECRET_MARKER in value.strip().lower()
+
+
+# The used oath nonces and the current mode live in this process's memory,
+# rebuilt from the ledger at start, and the ledger file has no lock of its
+# own. Two processes on one ledger would each accept the same oath once and
+# write interleaved hash chains. The lock file below is held for the life of
+# the process, so a second process (a second uvicorn worker, or a second
+# server started on the same LEDGER_PATH) refuses to start.
+# The lock file is named after the ledger's real path, so a symlink to the
+# ledger, or to its directory, names the same lock. A hard link to the
+# ledger file does not.
+def _ledger_lock_path(ledger_path: str) -> Path:
+    return Path(os.path.realpath(ledger_path) + ".lock")
+
+
+def _acquire_ledger_lock(ledger_path: str):
+    lock_path = _ledger_lock_path(ledger_path)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        handle.close()
+        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK):
+            raise RuntimeError(
+                f"Another process holds the ledger lock {lock_path}. Run one server "
+                "process per ledger: no --workers above 1, and no second server on "
+                "the same LEDGER_PATH."
+            ) from None
+        raise RuntimeError(f"Could not lock the ledger at {lock_path}: {exc}") from exc
+    return handle
+
+
+def _release_ledger_lock(handle) -> None:
+    # Closing the file releases the lock on every platform.
+    handle.close()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("[R5] Starting IRON OMEGA R5 server…")
@@ -75,6 +145,8 @@ async def lifespan(app: FastAPI):
     api_token = os.getenv("TENIR_API_TOKEN", "")
     if len(api_token) < 32:
         raise RuntimeError("TENIR_API_TOKEN must be configured with at least 32 characters.")
+    if _is_placeholder_secret(api_token):
+        raise RuntimeError("TENIR_API_TOKEN still holds the .env.example placeholder. Generate a random secret.")
     app.state.api_token = api_token
     app.state.operator_id = os.getenv("TENIR_OPERATOR_ID", "").strip()
     if not app.state.operator_id:
@@ -86,6 +158,13 @@ async def lifespan(app: FastAPI):
     neo4j_pass = os.getenv("NEO4J_PASSWORD", "").strip()
     neo4j_db = os.getenv("NEO4J_DATABASE", "tenir")
     neo4j_seed = os.getenv("NEO4J_SEED", "false").lower() == "true"
+    # Checked before the try below, which turns any Neo4j error into a warning.
+    if neo4j_pass and _is_placeholder_secret(neo4j_pass):
+        raise RuntimeError(
+            "NEO4J_PASSWORD still holds the .env.example placeholder. "
+            "Generate a random password (or, when you start the server directly, "
+            "not with docker compose, leave it empty to run without the graph)."
+        )
 
     try:
         if not neo4j_pass:
@@ -111,14 +190,16 @@ async def lifespan(app: FastAPI):
     get_inference_engine(nsl_config)
     logger.info(f"[R5] NSL inference: {'grammar-only' if grammar_only else f'LLM={ollama_model}'}")
 
-    # Initialize policy first — runtime depends on a validated shared policy contract
-    policy_profile = os.getenv("TENIR_POLICY_PROFILE", "um6p_shadow_v4").strip().lower()
-    if policy_profile in {"partner_b", "ocp_sovereign", "ocp_sovereign_pilot"}:
-        app.state.policy = PolicyEngine.ocp_sovereign_pilot()
-    elif policy_profile in {"default", "canonical"}:
-        app.state.policy = PolicyEngine.default()
-    else:
-        app.state.policy = PolicyEngine.um6p_shadow_v4()
+    # Kernel 5.7.6 exposes PolicyEngine.default() only. Older profile names
+    # (um6p_shadow_v4, ocp_sovereign_pilot) are not factories on this package.
+    # Docker Compose already defaults TENIR_POLICY_PROFILE to "default".
+    policy_profile = os.getenv("TENIR_POLICY_PROFILE", "default").strip().lower()
+    if policy_profile not in {"default", "canonical"}:
+        raise RuntimeError(
+            "TENIR_POLICY_PROFILE must be 'default' or 'canonical' on kernel 5.7.6. "
+            f"Received {policy_profile!r}."
+        )
+    app.state.policy = PolicyEngine.default()
     app.state.policy.validate()
     logger.info(f"[R5] Governance policy: {app.state.policy.version}")
 
@@ -129,12 +210,34 @@ async def lifespan(app: FastAPI):
         raise RuntimeError(
             "OATH_SECRET environment variable is required and must contain at least 32 characters. "
             "This secret signs the SHADOW->ENFORCE oath ceremony (KeyCeremony). "
-            "There is no safe default: refusing to start with an unset or "
-            "well-known signing secret would allow forged mode-transition oaths."
+            "There is no safe default: starting with an unset or short "
+            "signing secret would allow forged mode-transition oaths."
         )
+    if _is_placeholder_secret(oath_secret):
+        raise RuntimeError("OATH_SECRET still holds the .env.example placeholder. Generate a random secret.")
+    ledger_lock = _acquire_ledger_lock(ledger_path)
+    try:
+        async with _holding_ledger(app, ledger_path, oath_secret):
+            yield
+    finally:
+        _release_ledger_lock(ledger_lock)
+
+    # Shutdown
+    await db_shutdown()
+    logger.info("[R5] Shutdown complete")
+
+
+@asynccontextmanager
+async def _holding_ledger(app: FastAPI, ledger_path: str, oath_secret: str):
+    """The part of the start that runs with the ledger lock held."""
     ledger = get_ledger(ledger_path)
     used_nonces = ledger.recover_used_nonces()
-    get_ceremony(oath_secret, used_nonces=used_nonces)
+    ceremony = get_ceremony(oath_secret, used_nonces=used_nonces)
+    logger.info(
+        "[R5] Oath freshness: max_age=%ss future_skew=%ss",
+        ceremony.max_age_seconds,
+        ceremony.future_skew_seconds,
+    )
     logger.info(f"[R5] Distributed ledger: {ledger_path}")
 
     # Initialize peer nodes for consensus
@@ -166,15 +269,236 @@ async def lifespan(app: FastAPI):
             "An empty ledger must bootstrap in SHADOW_OFF or SHADOW_PASSIVE; "
             "use signed transitions to enter SHADOW_CRITICAL and then ENFORCE."
         )
+    # The ledger is authoritative: after a restart the mode recorded by its
+    # last entry that records one (the target of a transition, or the mode an
+    # adjudication was recorded under, see recover_last_mode) wins over
+    # TENIR_MODE, which applies only to a ledger with no such entry, such as
+    # an empty one.
     app.state.mode = ledger.recover_last_mode(default=configured_mode)
+    if app.state.mode != configured_mode:
+        logger.warning(
+            "[R5] Mode %s recovered from the ledger; TENIR_MODE=%s is ignored.",
+            app.state.mode,
+            configured_mode,
+        )
     app.state.tenant_id = os.getenv("TENANT_ID", "partner_a")
 
     logger.info("[R5] IRON OMEGA R5 ready")
     yield
 
-    # Shutdown
-    await db_shutdown()
-    logger.info("[R5] Shutdown complete")
+
+# ─── HOST ALLOWLIST ───────────────────────────────────────────────────────────
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_HOST_FORBIDDEN_CHARACTERS = frozenset("@/\\?#*% \t\r\n")
+_HOST_NAME = re.compile(r"[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?(?:\.[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?)*")
+
+
+def _split_authority(value: str) -> tuple[Optional[str], Optional[int]]:
+    """Return the lower-case hostname and the port of ``host[:port]``.
+
+    A value a browser would not send as Host (userinfo, a path, a wildcard,
+    whitespace, a port that is not a number) gives ``(None, None)``.
+    """
+    if not value or any(ch in _HOST_FORBIDDEN_CHARACTERS for ch in value):
+        return None, None
+    try:
+        parts = urlsplit("//" + value)
+        port = parts.port
+    except ValueError:
+        return None, None
+    return parts.hostname or None, port
+
+
+def _parse_allowed_hosts(raw: str) -> frozenset[str]:
+    """Loopback names plus the comma-separated names of ``TENIR_ALLOWED_HOSTS``.
+
+    Each entry is a host name or an IP address, without scheme, port, path
+    or wildcard. A malformed entry stops the process instead of widening
+    the list.
+    """
+    names = set(_LOOPBACK_HOSTS)
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, port = _split_authority(item)
+        valid = name is not None and port is None and ":" not in item.replace(f"[{name}]", "")
+        if valid:
+            try:
+                ipaddress.ip_address(name)
+            except ValueError:
+                valid = _HOST_NAME.fullmatch(name) is not None
+        if not valid:
+            raise RuntimeError(
+                "TENIR_ALLOWED_HOSTS takes host names or IP addresses separated by commas, "
+                f"without scheme, port, path or wildcard. Received {item!r}."
+            )
+        names.add(name)
+    return frozenset(names)
+
+
+# An origin exactly as a browser sends it in Origin, on a loopback name.
+_CORS_ORIGIN = re.compile(r"(https?)://(localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def _parse_cors_origins(raw: str) -> list[str]:
+    """The comma-separated origins of ``TENIR_CORS_ORIGINS``, loopback only.
+
+    Each entry is written as a browser sends ``Origin``: ``http://`` or
+    ``https://``, then ``localhost``, ``127.0.0.1`` or ``[::1]``, then an
+    optional port that is not the scheme's default, in lower case, with no
+    path and no trailing slash. CORSMiddleware compares that text exactly,
+    so another spelling would never match. Such an entry, a wildcard or a
+    name that is not loopback stops the process instead of widening the
+    list. Empty (the default) gives no cross-origin page CORS access to the
+    HTTP API. /ws/vps does not use CORS: it accepts a handshake that carries
+    the token from any loopback Origin (or none), whatever this list holds.
+    """
+    origins: list[str] = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        match = _CORS_ORIGIN.fullmatch(item)
+        valid = match is not None
+        if valid and match.group(3) is not None:
+            port = int(match.group(3))
+            valid = port <= 65535 and port != _DEFAULT_PORTS[match.group(1)]
+        if not valid:
+            raise RuntimeError(
+                "TENIR_CORS_ORIGINS takes loopback origins separated by commas, written as a browser "
+                "sends them: http:// or https://, then localhost, 127.0.0.1 or [::1], then an optional "
+                f"port, in lower case, without path, trailing slash or wildcard. Received {item!r}."
+            )
+        if item not in origins:
+            origins.append(item)
+    return origins
+
+
+class HostAllowlistMiddleware:
+    """Refuse HTTP requests and WebSocket handshakes whose Host is not allowed.
+
+    A page on another site that rebinds its own name to 127.0.0.1 talks to
+    this process as if it were same-origin, but its requests still carry
+    that name in Host. The bearer token stays the access control; this check
+    keeps such a page from reaching any route, including the cockpit page
+    and /health. A request without exactly one Host header is refused.
+    """
+
+    def __init__(self, app, allowed_hosts: frozenset[str]) -> None:
+        self.app = app
+        self.allowed_hosts = allowed_hosts
+
+    def _allowed(self, scope) -> bool:
+        values = [value for key, value in scope.get("headers") or () if key.lower() == b"host"]
+        if len(values) != 1:
+            return False
+        try:
+            text = values[0].decode("ascii")
+        except UnicodeDecodeError:
+            return False
+        name, _ = _split_authority(text.strip())
+        return name is not None and name in self.allowed_hosts
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket") or self._allowed(scope):
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008, "reason": "Host not allowed"})
+            return
+        response = PlainTextResponse(
+            "Host not allowed", status_code=400, headers={"Cache-Control": "no-store"}
+        )
+        await response(scope, receive, send)
+
+
+# ─── REQUEST BODY LIMIT ───────────────────────────────────────────────────────
+
+# The largest body a client of this API sends is a schema 1.2 runtime object
+# (the quickstart example is under 2 KB). Routes parse their body before the
+# bearer check runs, so this limit bounds the body a client without the token
+# can make one request read. It does not bound the request headers: uvicorn
+# parses them before any middleware runs, and its httptools parser (the
+# default with uvicorn[standard]) sets no limit on their size; h11 refuses a
+# header block once more than 16 KiB of it is buffered unfinished.
+MAX_REQUEST_BODY_BYTES = 64 * 1024
+# A Content-Length with more digits than this is refused without converting
+# it (int() refuses strings over 4,300 digits).
+_MAX_CONTENT_LENGTH_DIGITS = 20
+
+
+def _too_large_response() -> PlainTextResponse:
+    return PlainTextResponse(
+        "Request body too large", status_code=413, headers={"Cache-Control": "no-store"}
+    )
+
+
+class RequestBodyLimitMiddleware:
+    """Refuse an HTTP request body larger than ``max_bytes`` with 413.
+
+    A declared Content-Length above the limit, or one that is not a plain
+    number, is refused before any byte of the body is read. A body sent
+    without a length (chunked) is counted as it arrives: once it passes the
+    limit the client gets 413, the application is told the client left, and
+    whatever the application still sends is dropped.
+    """
+
+    def __init__(self, app, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    def _declared_too_large(self, scope) -> bool:
+        for key, value in scope.get("headers") or ():
+            if key.lower() != b"content-length":
+                continue
+            text = value.decode("latin-1").strip()
+            if (
+                not text.isascii()
+                or not text.isdigit()
+                or len(text) > _MAX_CONTENT_LENGTH_DIGITS
+                or int(text) > self.max_bytes
+            ):
+                return True
+        return False
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        if self._declared_too_large(scope):
+            await _too_large_response()(scope, receive, send)
+            return
+
+        received = 0
+        refused = False
+        response_started = False
+
+        async def limited_receive():
+            nonlocal received, refused
+            if refused:
+                return {"type": "http.disconnect"}
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_bytes:
+                    refused = True
+                    if not response_started:
+                        await _too_large_response()(scope, receive, send)
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message):
+            nonlocal response_started
+            if refused:
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        await self.app(scope, limited_receive, guarded_send)
 
 
 # ─── APP ──────────────────────────────────────────────────────────────────────
@@ -188,7 +512,7 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
-cors_origins = [origin.strip() for origin in os.getenv("TENIR_CORS_ORIGINS", "").split(",") if origin.strip()]
+cors_origins = _parse_cors_origins(os.getenv("TENIR_CORS_ORIGINS", ""))
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
@@ -196,6 +520,26 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
 )
+# Middleware added later runs earlier. Order of a request: Host check, then
+# the body limit, then CORS, then the route.
+app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BODY_BYTES)
+# Added last, so it runs first: a refused Host never reaches CORS or a route.
+_ALLOWED_HOSTS = _parse_allowed_hosts(os.getenv("TENIR_ALLOWED_HOSTS", ""))
+app.add_middleware(HostAllowlistMiddleware, allowed_hosts=_ALLOWED_HOSTS)
+
+
+def _secret_equals(supplied: str, expected: str) -> bool:
+    """Constant-time comparison that accepts any text.
+
+    ``hmac.compare_digest`` raises TypeError on a str with non-ASCII
+    characters, which surfaced as a 500. Comparing UTF-8 bytes keeps the
+    constant-time property and turns such input into an ordinary mismatch.
+    ``surrogatepass`` covers a lone surrogate sent through JSON.
+    """
+    return hmac.compare_digest(
+        supplied.encode("utf-8", "surrogatepass"),
+        expected.encode("utf-8", "surrogatepass"),
+    )
 
 
 async def require_api_token(authorization: Optional[str] = Header(default=None)) -> None:
@@ -203,14 +547,144 @@ async def require_api_token(authorization: Optional[str] = Header(default=None))
     scheme, _, supplied = (authorization or "").partition(" ")
     if len(expected) < 32:
         raise HTTPException(status_code=503, detail="TENIR API token is not configured")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(supplied, expected):
+    if scheme.lower() != "bearer" or not _secret_equals(supplied, expected):
         raise HTTPException(status_code=401, detail="Bearer token required")
 
 
 async def require_operator(operator_id: str) -> None:
     configured = getattr(app.state, "operator_id", "") or os.getenv("TENIR_OPERATOR_ID", "")
-    if not configured or not hmac.compare_digest(operator_id, configured):
+    if not configured or not _secret_equals(operator_id, configured):
         raise HTTPException(status_code=403, detail="Operator identity is not authorized")
+
+
+# The cockpit is one static file. It is not a directory mount, so the API
+# process cannot be asked to read arbitrary paths out of the repository.
+_COCKPIT_PATH = (
+    Path(__file__).resolve().parents[2] / "interface" / "TENIR_Interface_2cIronOmega_v1.html"
+)
+
+
+def _cockpit_file() -> HTMLResponse:
+    """Serve the cockpit with a per-response script nonce.
+
+    The page is one HTML file with a static stylesheet and script. The nonce
+    allows those two blocks and nothing else: no unsafe-eval, no extra inline
+    script. Style attributes already written in the file stay allowed;
+    connect-src is this origin only, so a link or a typed base cannot send
+    the bearer token to another local port.
+    """
+    if not _COCKPIT_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Operator cockpit HTML is not installed")
+    raw = _COCKPIT_PATH.read_text(encoding="utf-8")
+    nonce = secrets.token_urlsafe(18)
+    html = raw.replace("<style>", f'<style nonce="{nonce}">', 1)
+    html = html.replace("<script>", f'<script nonce="{nonce}">', 1)
+    policy = (
+        "default-src 'none'; "
+        f"script-src 'nonce-{nonce}'; "
+        "script-src-attr 'none'; "
+        f"style-src 'nonce-{nonce}'; "
+        "style-src-attr 'unsafe-inline'; "
+        "img-src data:; "
+        "connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'"
+    )
+    return HTMLResponse(
+        html,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": policy,
+            "Cross-Origin-Opener-Policy": "same-origin",
+            "Cross-Origin-Resource-Policy": "same-origin",
+            "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/", include_in_schema=False)
+async def operator_cockpit():
+    """Operator cockpit, forensics, and ceremony UI. Same origin as the API."""
+    return _cockpit_file()
+
+
+@app.get("/cockpit", include_in_schema=False)
+async def operator_cockpit_alias():
+    return _cockpit_file()
+
+
+_B64URL_UNPADDED = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _decode_b64url_token(raw: str) -> str:
+    """Decode a token carried in a WebSocket subprotocol.
+
+    Browsers cannot set an Authorization header on WebSocket, and a raw
+    secret is not always a legal subprotocol token. base64url (no padding)
+    stays inside the RFC 6455 token alphabet. The decoded value is still
+    compared with the configured bearer secret.
+    """
+    if not raw or len(raw) % 4 == 1 or _B64URL_UNPADDED.fullmatch(raw) is None:
+        return ""
+    padded = raw + ("=" * (-len(raw) % 4))
+    try:
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        token = decoded.decode("utf-8")
+    except (ValueError, UnicodeError):
+        return ""
+    # Only the canonical spelling is accepted, so one token has one
+    # subprotocol string (unused trailing bits must be zero).
+    if base64.urlsafe_b64encode(decoded).rstrip(b"=").decode("ascii") != raw:
+        return ""
+    return token
+
+
+# A client that also offers this name gets it back in the 101 response,
+# instead of the token-bearing protocol. Older clients that offer only
+# ``bearer.<token>`` still get it echoed: a browser that offered protocols
+# fails a handshake whose response selects none.
+WS_SELECTED_PROTOCOL = "tenir.cockpit.v1"
+
+def _websocket_origin_allowed(ws: WebSocket) -> bool:
+    """Refuse a browser handshake that comes from a non-loopback page.
+
+    Non-browser clients send no Origin and are judged on the token alone.
+    An opaque ``null`` origin has no host and is refused. Names added with
+    ``TENIR_ALLOWED_HOSTS`` do not widen this: the cockpit page itself runs
+    only on a loopback name.
+    """
+    origin = ws.headers.get("origin")
+    if origin is None:
+        return True
+    try:
+        host = urlsplit(origin.strip()).hostname
+    except ValueError:
+        return False
+    return host in _LOOPBACK_HOSTS
+
+
+def _websocket_credentials(ws: WebSocket) -> tuple[str, Optional[str]]:
+    """Return the supplied bearer secret and the subprotocol to select, if any."""
+    scheme, _, header_token = (ws.headers.get("authorization") or "").partition(" ")
+    if scheme.lower() == "bearer" and header_token:
+        return header_token, None
+    # RFC 6455 11.3.4: the header may repeat; all lines form one list.
+    joined = ",".join(ws.headers.getlist("sec-websocket-protocol"))
+    offered = [p.strip() for p in joined.split(",") if p.strip()]
+    supplied = ""
+    selected: Optional[str] = None
+    for protocol in offered:
+        if protocol.startswith("bearer.b64url."):
+            supplied = _decode_b64url_token(protocol[len("bearer.b64url."):])
+            selected = protocol
+            break
+        if protocol.startswith("bearer."):
+            supplied = protocol[len("bearer."):]
+            selected = protocol
+            break
+    if selected is not None and WS_SELECTED_PROTOCOL in offered:
+        selected = WS_SELECTED_PROTOCOL
+    return supplied, selected
 
 
 # ─── REQUEST / RESPONSE MODELS ────────────────────────────────────────────────
@@ -293,7 +767,11 @@ async def adjudicate(req: AdjudicationRequest):
       5. Neo4j graph persist
       6. WebSocket broadcast to all VPS clients
     """
-    if app.state.mode == "SHADOW_OFF":
+    # Read once: a transition that commits while this request awaits the
+    # ledger, Neo4j or the WebSocket broadcast must not change the mode this
+    # decision reports.
+    mode = app.state.mode
+    if mode == "SHADOW_OFF":
         return AdjudicationResponse(
             entry_id=None,
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -304,7 +782,7 @@ async def adjudicate(req: AdjudicationRequest):
             ces_state="NOT_EVALUATED",
             membrane_decision=MembraneDecisionNames.NOT_EVALUATED,
             rationale="Governance evaluation is disabled in SHADOW_OFF; no input was parsed or recorded.",
-            operating_mode=app.state.mode,
+            operating_mode=mode,
             nsl_backend=None,
             nsl_confidence=None,
             entry_hash=None,
@@ -323,7 +801,7 @@ async def adjudicate(req: AdjudicationRequest):
             runtime_object = validate_runtime_object(req.runtime_object)
             kernel_result = app.state.tenir_kernel.adjudicate_runtime_object(
                 runtime_object,
-                mode=app.state.mode,
+                mode=mode,
             )
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -339,7 +817,7 @@ async def adjudicate(req: AdjudicationRequest):
             final_ast=runtime_object,
         )
     else:
-        if app.state.mode == "ENFORCE":
+        if mode == "ENFORCE":
             raise HTTPException(
                 status_code=422,
                 detail="ENFORCE requires a canonical TENIR 2.0 schema 1.2 runtime_object.",
@@ -375,7 +853,7 @@ async def adjudicate(req: AdjudicationRequest):
         d2s_de2=trajectory.d2s_de2,
         option_space=option_space,
         projected_events_to_zero=trajectory.horizon_events,
-        operating_mode=_policy_mode(app.state.mode),
+        operating_mode=_policy_mode(mode),
     )
     if geometry_result:
         policy_rationale = (
@@ -388,7 +866,7 @@ async def adjudicate(req: AdjudicationRequest):
             alert = True
             membrane_decision = (
                 MembraneDecisionNames.BLOCK
-                if app.state.mode == "ENFORCE"
+                if mode == "ENFORCE"
                 else MembraneDecisionNames.ALLOW_WITH_INTENDED_BLOCK
             )
             policy_rationale = f"{policy_rationale} TENIR 2.0 runtime gates: {kernel_result['rationale']}"
@@ -411,7 +889,7 @@ async def adjudicate(req: AdjudicationRequest):
         tenant_id=app.state.tenant_id,
         workflow_id=str(workflow_id),
         membrane_decision=membrane_decision,
-        operating_mode=app.state.mode,
+        operating_mode=mode,
         s_score=trajectory.s_score,
         ds_de=trajectory.ds_de,
         ces_state=ces_state,
@@ -446,7 +924,7 @@ async def adjudicate(req: AdjudicationRequest):
             ds_de=trajectory.ds_de,
             d2s_de2=trajectory.d2s_de2,
             horizon_events=trajectory.horizon_events,
-            operating_mode=app.state.mode,
+            operating_mode=mode,
             membrane_decision=membrane_decision,
             rationale=rationale,
             previous_entry_id=None,
@@ -463,7 +941,7 @@ async def adjudicate(req: AdjudicationRequest):
         d2s_de2=trajectory.d2s_de2,
         horizon=trajectory.horizon_events,
         ces_state=ces_state,
-        operating_mode=app.state.mode,
+        operating_mode=mode,
         membrane_decision=membrane_decision,
         workflow_id=str(workflow_id),
     )
@@ -486,7 +964,7 @@ async def adjudicate(req: AdjudicationRequest):
         ces_state=ces_state,
         membrane_decision=membrane_decision,
         rationale=rationale,
-        operating_mode=app.state.mode,
+        operating_mode=mode,
         nsl_backend=record.inference_backend,
         nsl_confidence=record.confidence,
         entry_hash=entry.entry_hash,
@@ -564,6 +1042,8 @@ async def request_transition(req: TransitionRequest):
 
     # The local append-only ledger is authoritative; only advance live mode once
     # it has durably accepted the signed control transition.
+    # This flag is the R5 process mode. It does not call DualKernelGovernor,
+    # the operation registry, or the 5.7.x SDK, and it grants them no authority.
     app.state.mode = req.target_mode
     logger.info(
         f"[R5] Mode transition: {from_mode} → {req.target_mode} "
@@ -634,10 +1114,15 @@ async def verify_ledger():
     return ledger.verify_full_chain()
 
 
+# n below 1 is refused (422): 0 used to return the whole ledger and a
+# negative n all but its first entries. Above the cap, n is clamped to 200.
+LEDGER_RECENT_MAX = 200
+
+
 @app.get("/api/v1/ledger/recent", dependencies=[Depends(require_api_token)])
-async def get_recent_entries(n: int = 50):
+async def get_recent_entries(n: int = Query(50, ge=1)):
     ledger = get_ledger()
-    return ledger.get_recent_entries(min(n, 200))
+    return ledger.get_recent_entries(min(n, LEDGER_RECENT_MAX))
 
 
 @app.get("/api/v1/ledger/proof/{entry_id}", dependencies=[Depends(require_api_token)])
@@ -718,23 +1203,24 @@ async def health():
 @app.websocket("/ws/vps")
 async def vps_websocket(ws: WebSocket):
     """
-    Live WebSocket endpoint for the 3D VPS engine.
-    All kernel events are streamed here in real-time.
+    Live WebSocket endpoint for the operator cockpit. The 3D VPS page
+    (r5_websocket/vps_live/vps_r5_live.html) connects only when it is served
+    from a loopback origin and given the token: opened from disk, it sends
+    Origin null and the handshake is refused.
+    The cockpit authenticates with the ``bearer.b64url.<token>`` subprotocol;
+    the VPS page sends a raw ``bearer.<token>``. Browsers cannot set an
+    Authorization header on WebSocket.
     """
+    if not _websocket_origin_allowed(ws):
+        await ws.close(code=1008, reason="Origin not allowed")
+        return
     expected = getattr(app.state, "api_token", "") or os.getenv("TENIR_API_TOKEN", "")
-    scheme, _, supplied = (ws.headers.get("authorization", "")).partition(" ")
-    if scheme.lower() != "bearer":
-        supplied = ""
-        for protocol in ws.headers.get("sec-websocket-protocol", "").split(","):
-            protocol = protocol.strip()
-            if protocol.startswith("bearer."):
-                supplied = protocol[7:]
-                break
-    if len(expected) < 32 or not hmac.compare_digest(supplied, expected):
+    supplied, selected = _websocket_credentials(ws)
+    if len(expected) < 32 or not supplied or not _secret_equals(supplied, expected):
         await ws.close(code=1008, reason="Bearer token required")
         return
     hub = get_hub()
-    await handle_client(ws, hub)
+    await handle_client(ws, hub, subprotocol=selected)
 
 
 # ─── HELPERS ──────────────────────────────────────────────────────────────────

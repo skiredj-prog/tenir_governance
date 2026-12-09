@@ -2,12 +2,18 @@
 # TENIR 2.0 / R5.2.0 container configuration
 #
 # Quickstart:
-#   Copy .env.example to .env, set the required secrets, then run docker compose up -d --build
+#   Copy .env.example to .env, set the required secrets, and generate
+#   NEO4J_PASSWORD (tenir-middleware refuses its placeholder, and docker compose
+#   refuses an empty one even without the graph profile), then run
+#   docker compose up -d --build
 #   docker compose exec tenir-middleware pytest -v --cov=tenir_governance
 #
 # With Neo4j graph features enabled:
 #   Set NEO4J_PASSWORD in .env before enabling the graph profile, then run:
 #   docker compose --profile graph up -d --build
+#   The neo4j service starts with any NEO4J_PASSWORD that Neo4j accepts (8
+#   characters or more, according to the Neo4j image documentation; not run
+#   here), the placeholder included; only tenir-middleware refuses the placeholder.
 
 services:
 
@@ -17,6 +23,8 @@ services:
       dockerfile: Dockerfile
     container_name: tenir-middleware
     ports:
+      # Host publish stays on loopback. The cockpit is GET / on this same origin.
+      # 0.0.0.0 below is the container interface Docker publishes, not a public bind.
       - "127.0.0.1:${TENIR_HOST_PORT:-8000}:8000"
     environment:
       TENIR_POLICY_PROFILE: ${TENIR_POLICY_PROFILE:-default}
@@ -26,6 +34,9 @@ services:
       TENIR_OPERATOR_ID: ${TENIR_OPERATOR_ID:?Set TENIR_OPERATOR_ID in .env}
       OATH_SECRET: ${OATH_SECRET:?Set OATH_SECRET in .env}
       TENIR_CORS_ORIGINS: ${TENIR_CORS_ORIGINS:-}
+      TENIR_ALLOWED_HOSTS: ${TENIR_ALLOWED_HOSTS:-}
+      TENIR_OATH_MAX_AGE_SECONDS: ${TENIR_OATH_MAX_AGE_SECONDS:-}
+      TENIR_OATH_FUTURE_SKEW_SECONDS: ${TENIR_OATH_FUTURE_SKEW_SECONDS:-}
       PYTHONPATH: /app/r5_hardened/IRON_OMEGA_R5
       NEO4J_URI: bolt://neo4j:7687
       NEO4J_USER: ${NEO4J_USER:-neo4j}
@@ -38,10 +49,14 @@ services:
       neo4j:
         condition: service_healthy
         required: false   # middleware starts and degrades gracefully without Neo4j
+    # --no-proxy-headers: no proxy sits in front, so uvicorn does not take the
+    # client address or scheme from X-Forwarded-* headers a client sends.
+    # One process per ledger: no --workers (a second worker refuses to start).
     command: >
       uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app
         --host 0.0.0.0
         --port 8000
+        --no-proxy-headers
         --log-level info
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
@@ -58,7 +73,7 @@ services:
       - "127.0.0.1:7474:7474"
       - "127.0.0.1:7687:7687"
     environment:
-      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env for the graph profile}
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD in .env (required even without the graph profile)}
       NEO4J_PLUGINS: '["apoc"]'
     volumes:
       - neo4j-data:/data

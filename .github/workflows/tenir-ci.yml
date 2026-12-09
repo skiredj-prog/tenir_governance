@@ -114,13 +114,24 @@ jobs:
 
 
   # ── Gate 3: R5 full test suite ────────────────────────────────────────────────
+  # 255 cases in the R5 suite step and 12 in the wired step (pytest --collect-only).
+  # The job name carries no count, so adding a case does not rename the check;
+  # the counts are in this comment and in the all-clear summary.
   r5-suite:
-    name: "Gate 3 — R5 Test Suite (56 cases)"
+    name: "Gate 3 — R5 Test Suite"
     runs-on: ubuntu-latest
     needs: policy-gate
+    permissions:
+      contents: read
+    env:
+      # The cockpit smoke module imports fastapi and httpx outright instead
+      # of skipping itself when they are missing.
+      TENIR_REQUIRE_R5: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -130,12 +141,50 @@ jobs:
           pip install pytest pytest-asyncio \
               fastapi uvicorn pydantic networkx websockets httpx --quiet
 
-      - name: Run R5 test suite
+      - name: Run R5 test suite (zero skips in the cockpit, oath and hub modules)
         run: |
+          # The summary below runs even when pytest fails, so a red run still
+          # prints the counts; the step then fails with pytest's exit code.
+          set +e
           pytest \
             r5_hardened/IRON_OMEGA_R5/test_r5_all.py \
             r5_hardened/IRON_OMEGA_R5/test_institutional_hardening.py \
-            -v --tb=short
+            tests/test_operator_cockpit_smoke.py \
+            tests/test_oath_freshness.py \
+            tests/test_ws_hub_backpressure.py \
+            -v --tb=short --junitxml=gate3-r5.xml
+          rc=$?
+          set -e
+          python - << 'PY'
+          import xml.etree.ElementTree as ET
+          # Each module must run at least this many cases, none of them skipped.
+          floors = {
+              "tests.test_operator_cockpit_smoke": 147,
+              "tests.test_oath_freshness": 34,
+              "tests.test_ws_hub_backpressure": 16,
+          }
+          counts = {m: {"passed": 0, "failed": 0, "skipped": 0} for m in floors}
+          root = ET.parse("gate3-r5.xml").getroot()
+          for case in root.iter("testcase"):
+              # A module skipped at import is one case: classname "", name = module.
+              where = ".".join(p for p in (case.attrib.get("classname", ""), case.attrib.get("name", "")) if p)
+              module = next((m for m in floors if where == m or where.startswith(m + ".")), None)
+              if module is None:
+                  continue
+              if case.find("skipped") is not None:
+                  counts[module]["skipped"] += 1
+              elif case.find("failure") is not None or case.find("error") is not None:
+                  counts[module]["failed"] += 1
+              else:
+                  counts[module]["passed"] += 1
+          for module, floor in floors.items():
+              c = counts[module]
+              print(f"{module}: passed={c['passed']} failed={c['failed']} skipped={c['skipped']} floor={floor}")
+          bad = [m for m, c in counts.items() if c["skipped"] or c["passed"] + c["failed"] < floors[m]]
+          if bad:
+              raise SystemExit(f"Gate 3 modules skipped or under their floor: {bad}")
+          PY
+          exit $rc
 
       - name: Run R5 wired integration tests
         run: |
@@ -257,8 +306,7 @@ jobs:
           echo "  Gate 0: Policy contract      9/9 checks"
           echo "  Gate 1: Regression corpus    258 cases"
           echo "  Gate 2: Governance sprints    32 cases"
-          echo "  Gate 3: R5 suite              56 cases"
+          echo "  Gate 3: R5 suite             255 + 12 wired cases"
           echo "  Gate 4: R4 monitor suite      61 cases"
           echo "  Gate 5: Nomenclature          aligned"
-          echo "  Total:                       445 tests"
           echo "================================================"

@@ -7,8 +7,9 @@
 <style>
 /*
   TENIR Interface 2cIronOmega v1
-  Backend: http://localhost:8000 (r5_server.py · Iron Omega R5 · 2C Full Stack)
-  Auth: JWT in Authorization header — service invocation only, no UI gating
+  Served by the hardened kernel on the same loopback origin (GET /).
+  Auth: shared Bearer TENIR_API_TOKEN plus TENIR_OPERATOR_ID. Both are required.
+  It talks only to the origin that served it: a typed API or WebSocket base must be that origin.
   Surfaces: Operator Cockpit · Forensics Console · Authority Ceremony
   Backlog: Board Workbench (OPI/ESI/Value Plane), AI Journal, BFF layer
 */
@@ -111,6 +112,17 @@ body {
 .tok-inp:focus { border-color:var(--blue); }
 .tok-inp::placeholder { color:var(--dim); }
 
+.conn-bar {
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  padding:8px 14px;
+  background:#090d16;
+  border-bottom:1px solid var(--border);
+  font-size:10px; color:var(--muted);
+}
+.conn-bar label { display:flex; align-items:center; gap:6px; letter-spacing:.06em; text-transform:uppercase; }
+.conn-hint { font-size:11px; color:var(--amber); letter-spacing:0; text-transform:none; }
+.adj-note { padding:0 14px 12px; font-size:11px; color:var(--muted); line-height:1.55; }
+
 /* ── PANELS ─────────────────────────────────────────────── */
 .main { padding:14px; }
 .panel { display:none; }
@@ -128,6 +140,7 @@ body {
 .pbar-stat b { font-family:var(--mono); color:var(--txt); }
 .pbar-sp { flex:1; }
 .pbar-hash { font:10px var(--mono); color:var(--dim); }
+.pbar-scope { margin:-6px 0 12px; font-size:11px; line-height:1.5; color:var(--muted); }
 
 /* ── BADGES ─────────────────────────────────────────────── */
 .badge {
@@ -238,7 +251,7 @@ input[type=range].sl::-webkit-slider-thumb {
   transition:transform .1s;
 }
 input[type=range].sl::-webkit-slider-thumb:hover { transform:scale(1.25); }
-.sl-val { font:600 12px var(--mono); width:30px; text-align:right; color:var(--txt); }
+.sl-val { font:600 12px var(--mono); width:42px; text-align:right; color:var(--txt); }
 
 .adj-foot {
   display:flex; align-items:center; gap:10px;
@@ -282,6 +295,10 @@ input[type=range].sl::-webkit-slider-thumb:hover { transform:scale(1.25); }
   font-size:11px; color:var(--teal);
   background:var(--teal-bg); border:1px solid rgba(0,200,150,.2);
   border-radius:4px; padding:5px 9px; line-height:1.6;
+  white-space:pre-line;
+}
+.tl-empty {
+  text-align:center; color:var(--dim); font-size:11px; padding:32px;
 }
 .warn-box {
   font-size:11px; color:var(--amber);
@@ -395,6 +412,21 @@ select.inp {
   .adj-sliders { grid-template-columns:1fr 1fr; }
   .cgrid2 { grid-template-columns:1fr; }
 }
+
+/* Narrow screens (375 px phones): the header needs about 650 px on one row.
+   It becomes two rows, logo and stream status, then the three tabs across
+   the full width, so nothing is pushed off screen. Wider layouts are
+   unchanged. */
+@media(max-width:720px) {
+  .hdr { flex-wrap:wrap; height:auto; padding:0 12px; }
+  .logo { margin-right:12px; line-height:40px; }
+  .hdr-r { margin-left:auto; min-width:0; }
+  .ws-pill { min-width:0; }
+  #wsLbl { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tabs { order:3; flex:1 0 100%; height:44px; }
+  .tab { flex:1; justify-content:center; padding:0 8px; }
+  .adj-sliders { grid-template-columns:1fr; }
+}
 </style>
 </head>
 <body>
@@ -410,14 +442,27 @@ select.inp {
   <div class="hdr-r">
     <div class="ws-pill">
       <div class="ws-dot" id="wsDot"></div>
-      <span id="wsLbl">localhost:8000</span>
-    </div>
-    <div class="tok-wrap">
-      <span>Bearer</span>
-      <input type="password" class="tok-inp" id="jwtInp" placeholder="JWT (optional)">
+      <span id="wsLbl">not connected</span>
     </div>
   </div>
 </header>
+
+<div class="conn-bar" id="connBar">
+  <label>API
+    <input class="tok-inp" id="apiBase" placeholder="this page's origin" style="width:230px;text-transform:none" spellcheck="false" autocomplete="off">
+  </label>
+  <label>WS
+    <input class="tok-inp" id="wsBase" placeholder="this page's origin" style="width:230px;text-transform:none" spellcheck="false" autocomplete="off">
+  </label>
+  <label>Operator
+    <input class="tok-inp" id="opSession" placeholder="TENIR_OPERATOR_ID" style="width:160px;text-transform:none" spellcheck="false" autocomplete="off">
+  </label>
+  <label>Bearer
+    <input type="password" class="tok-inp" id="jwtInp" placeholder="TENIR_API_TOKEN" style="width:190px;text-transform:none" autocomplete="off">
+  </label>
+  <button class="btn btn-ghost" id="btnApplyConn" type="button">APPLY</button>
+  <span class="conn-hint" id="connHint">Paste the local API token and operator id, then press Apply. The token stays in memory for this page only and is cleared on reload.</span>
+</div>
 
 <main class="main">
 
@@ -438,6 +483,7 @@ select.inp {
     <span class="pbar-sp"></span>
     <span class="pbar-hash" id="pbHash">—</span>
   </div>
+  <p class="pbar-scope" id="pbScope">Local view of this R5 process. MODE, including ENFORCE, and MEMBRANE grant no authority on the 5.7.x governance kernel, its operation registry or native dispatch. POSTURE is computed by this page from the default thresholds (0.42, 0.75, 0.90), not read from the loaded policy. Nothing here is a qualification.</p>
 
   <!-- cockpit grid -->
   <div class="cgrid">
@@ -505,7 +551,7 @@ select.inp {
   <div class="adj-panel">
     <div class="ch" style="padding:9px 14px">
       <span>Adjudication</span>
-      <span class="ch-r">POST /api/v1/adjudicate</span>
+      <span class="ch-r">POST /api/v1/adjudicate · schema 1.2 runtime_object</span>
     </div>
     <div class="adj-sliders">
       <div class="sl-grp">
@@ -532,19 +578,23 @@ select.inp {
       <div class="sl-grp">
         <div class="sl-lbl">O — Options</div>
         <div class="sl-row">
-          <input type="range" class="sl" id="slO" min="0" max="10" step="0.5" value="3.0">
-          <span class="sl-val" id="vO">3.0</span>
+          <input type="range" class="sl" id="slO" min="0" max="1" step="0.01" value="0.75">
+          <span class="sl-val" id="vO">0.75</span>
         </div>
       </div>
     </div>
     <div class="adj-foot">
-      <input class="inp inp-sm" id="opId" placeholder="operator_id (optional)" style="max-width:180px">
       <button class="btn btn-blue" id="adjBtn">ADJUDICATE</button>
       <div class="adj-res">
         <span class="adj-res-hint" id="adjHint">Submit to see verdict</span>
         <span class="badge" id="adjBadge" style="display:none"></span>
         <span id="adjDetail" style="font-size:11px;color:var(--muted)"></span>
       </div>
+    </div>
+    <div class="adj-note" id="adjNote">
+      The cockpit sends a canonical TENIR 2.0 schema 1.2 runtime_object.
+      SHADOW_PASSIVE records that object. ENFORCE rejects raw_input and accepts only this schema.
+      SHADOW_OFF does not record the submission. Scores stay in [0, 1]; option space is not a count.
     </div>
   </div>
 
@@ -582,17 +632,15 @@ select.inp {
     <div class="cer-card">
       <div class="cer-head">
         <h3>Sign Oath</h3>
-        <p>POST /api/v1/oath/sign?operator_id=…</p>
+        <p>POST /api/v1/oath/sign</p>
       </div>
       <div class="cer-body">
         <div class="warn-box">
-          This endpoint will sign any operator_id without verifying the caller's identity.
-          Cryptographic integrity is real; identity assurance is not yet enforced.
-          See G-R5-001 in release tracker.
+          Local demo only. The ceremony checks the shared TENIR_API_TOKEN and the configured TENIR_OPERATOR_ID. It does not prove a personal identity. ENFORCE here is this R5 process only: it does not grant authority on the 5.7.x governance kernel. Submit the returned nonce and timestamp unchanged. ENFORCE is accepted only after a recorded transition through SHADOW_CRITICAL.
         </div>
         <div class="fg">
           <label class="fl">Operator ID</label>
-          <input class="inp" id="oathOp" placeholder="e.g. aziz.skiredj">
+          <input class="inp" id="oathOp" placeholder="must match TENIR_OPERATOR_ID">
         </div>
         <button class="btn btn-blue" id="btnOath" style="align-self:flex-start">REQUEST OATH</button>
         <div class="fg" id="oathTxtGrp" style="display:none">
@@ -618,11 +666,10 @@ select.inp {
         <div class="fg">
           <label class="fl">Target Mode</label>
           <select class="inp" id="tMode">
-            <option value="SHADOW_PASSIVE">SHADOW_PASSIVE — observation, no block (default)</option>
-            <option value="SHADOW">SHADOW — shadow mode</option>
-            <option value="SHADOW_CRITICAL">SHADOW_CRITICAL — critical posture</option>
-            <option value="ENFORCE">ENFORCE — enforcement active</option>
-            <option value="SHADOW_OFF">SHADOW_OFF — shadow disabled</option>
+            <option value="SHADOW_OFF">SHADOW_OFF — evaluation disabled</option>
+            <option value="SHADOW_PASSIVE" selected>SHADOW_PASSIVE — observation, no block</option>
+            <option value="SHADOW_CRITICAL">SHADOW_CRITICAL — required before ENFORCE</option>
+            <option value="ENFORCE">ENFORCE — canonical runtime_object only</option>
           </select>
         </div>
         <div class="fg">
@@ -631,16 +678,19 @@ select.inp {
         </div>
         <div class="fg">
           <label class="fl">Oath Text</label>
-          <textarea class="inp inp-mono" id="tOathTxt" rows="2" placeholder="pre-filled from Sign Oath"></textarea>
+          <textarea class="inp inp-mono" id="tOathTxt" rows="2" readonly placeholder="filled by Sign Oath"></textarea>
         </div>
         <div class="fg">
           <label class="fl">Oath Signature</label>
-          <textarea class="inp inp-mono" id="tOathSig" rows="2" placeholder="pre-filled from Sign Oath"></textarea>
+          <textarea class="inp inp-mono" id="tOathSig" rows="2" readonly placeholder="filled by Sign Oath"></textarea>
         </div>
         <div class="fg">
-          <label class="fl">Nonce <span class="fn">— auto-generated, single-use</span></label>
-          <input class="inp inp-mono" id="tNonce" readonly>
-          <button class="btn btn-ghost" id="btnNonce" style="align-self:flex-start;margin-top:4px">REGENERATE</button>
+          <label class="fl">Nonce <span class="fn">— issued with the signature, single-use</span></label>
+          <input class="inp inp-mono" id="tNonce" readonly placeholder="filled by Sign Oath">
+        </div>
+        <div class="fg">
+          <label class="fl">Timestamp <span class="fn">— the signed timestamp, not the clock at submit</span></label>
+          <input class="inp inp-mono" id="tTimestamp" readonly placeholder="filled by Sign Oath">
         </div>
         <button class="btn btn-red" id="btnTrans">SUBMIT TRANSITION</button>
         <div id="transRes"></div>
@@ -655,33 +705,193 @@ select.inp {
 <script>
 /* ============================================================
    TENIR Interface 2cIronOmega v1 — Runtime
-   Backend: http://localhost:8000 (r5_server.py · Iron Omega R5 · 2C Full Stack)
-   WS:      ws://localhost:8000/ws/vps
-   Auth:    JWT Bearer in Authorization header (service-level only)
+   Talks only to the origin that served the page.
+   Auth: Bearer TENIR_API_TOKEN (required) and TENIR_OPERATOR_ID.
    ============================================================ */
 
-const API = 'http://localhost:8000';
-const WS_URL = 'ws://localhost:8000/ws/vps';
 const S_BLOCK = 0.75, S_ALERT = 0.90, TAU = 0.42, S_MAX = 3.0;
 const BUF = 60; // trajectory buffer size
+const STORE = {
+  api: 'tenir.cockpit.apiBase',
+  ws: 'tenir.cockpit.wsBase',
+  op: 'tenir.cockpit.operatorId'
+};
+const LEGACY_TOKEN_KEY = 'tenir.cockpit.token';
+// Set at load when the URL carries api or ws; shown until the session connects.
+let urlNotice = '';
 
 // ── STATE ──────────────────────────────────────────────────
 const st = {
-  ws: null, wsDelay: 1200,
+  ws: null, wsDelay: 1200, wsTimer: null,
   buf: [],          // [{p,v,k,s,t}]
   evCount: 0,
   entries: [],      // forensics ledger
-  s: null
+  s: null,
+  mode: null,
+  halted: '',       // set when the connection is lost; cleared by Apply
+  gen: 0            // bumped by Apply and by a halt; older responses are dropped
 };
 
-// ── AUTH ───────────────────────────────────────────────────
-const jwt = () => document.getElementById('jwtInp').value.trim();
-const hdrs = (extra={}) => {
-  const h = { 'Content-Type':'application/json', ...extra };
-  const t = jwt();
-  if (t) h['Authorization'] = `Bearer ${t}`;
-  return h;
-};
+// After the server goes away, whatever process takes its port next is the
+// same origin. Nothing carrying the token is sent again until Apply.
+const HALT_ADVICE = 'Automatic retries are stopped so the token is not sent to whatever answers on this port next. Check that the R5 server is running, then press Apply.';
+function haltLink(reason, advice = HALT_ADVICE) {
+  if (st.halted) return;
+  st.gen++;
+  st.halted = reason + ' ' + advice;
+  closeWS();
+  const dot = document.getElementById('wsDot');
+  dot.className = 'ws-dot fail';
+  document.getElementById('wsLbl').textContent = 'stopped';
+  document.getElementById('connHint').textContent = st.halted;
+}
+
+function isLoopbackHost(hostname) {
+  const host = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function pageLock() {
+  if (location.protocol === 'file:') {
+    return 'Open this cockpit from the local server (http://127.0.0.1:8000/). file:// is not a supported origin.';
+  }
+  if ((location.protocol === 'http:' || location.protocol === 'https:') && !isLoopbackHost(location.hostname)) {
+    return 'This cockpit only runs on localhost or 127.0.0.1. Refusing to use a non-loopback page.';
+  }
+  return '';
+}
+
+function parseBase(raw, kind) {
+  const value = (raw || '').trim().replace(/\/+$/, '');
+  if (!value) return '';
+  let url;
+  try { url = new URL(value); }
+  catch (_) { throw new Error(kind + ' base is not a valid URL.'); }
+  const allowed = kind === 'WS' ? ['ws:', 'wss:'] : ['http:', 'https:'];
+  if (!allowed.includes(url.protocol)) {
+    throw new Error(kind + ' base must use ' + allowed.join(' or ') + '.');
+  }
+  if (!isLoopbackHost(url.hostname)) {
+    throw new Error(kind + ' base must be localhost or 127.0.0.1.');
+  }
+  // The token goes only to this page's own origin. Another loopback port can
+  // belong to any local process; so can this port once the server stops,
+  // which is why a lost connection stops all automatic requests (haltLink).
+  const pageScheme = location.protocol === 'https:' ? 'https:' : 'http:';
+  const expected = kind === 'WS' ? (pageScheme === 'https:' ? 'wss:' : 'ws:') : pageScheme;
+  if (url.protocol !== expected || url.host !== location.host) {
+    throw new Error(kind + ' base must be this page\'s own origin (' + location.host + ').');
+  }
+  return url.origin;
+}
+
+function defaultApiBase() {
+  if ((location.protocol === 'http:' || location.protocol === 'https:') && isLoopbackHost(location.hostname)) {
+    return location.origin;
+  }
+  return '';
+}
+
+// The connection values in use. Only Apply (the button, or Enter in one of
+// the four connection fields) copies them from the fields, in applySession.
+// An edited field is not read by any request until the next Apply. One edit
+// acts at once: emptying the Bearer field clears the token in use
+// (clearSessionToken).
+const session = { api: '', ws: '', operator: '', token: '' };
+
+function readSessionFields() {
+  session.api = document.getElementById('apiBase').value;
+  session.ws = document.getElementById('wsBase').value;
+  session.operator = document.getElementById('opSession').value.trim();
+  session.token = document.getElementById('jwtInp').value.trim();
+}
+
+function apiBase() {
+  const chosen = parseBase(session.api, 'API') || defaultApiBase();
+  if (!chosen) throw new Error('Set an API base on localhost or 127.0.0.1.');
+  return chosen;
+}
+
+function wsBase() {
+  const explicit = parseBase(session.ws, 'WS');
+  if (explicit) return explicit;
+  const api = apiBase();
+  return api.replace(/^http/i, 'ws');
+}
+
+const jwt = () => session.token;
+const operatorId = () => session.operator;
+
+function urlCarriesToken() {
+  return [...new URLSearchParams(location.search).keys()].some(k => /^(api_)?token$/i.test(k));
+}
+
+// The server accepts any TENIR_API_TOKEN of at least 32 characters. Spaces
+// and Latin-1 characters such as é authenticate the same way over HTTP (the
+// browser sends the header as Latin-1 bytes, the server reads them as
+// Latin-1 and compares UTF-8) and over the WebSocket (base64url of the UTF-8
+// bytes, see wsProtocol). Only what cannot reach the server is refused:
+// fetch throws on a code point above U+00FF, and uvicorn's httptools parser
+// (installed with uvicorn[standard], as in the Docker image and the .[r5]
+// extra) answers 400 to a control character other than tab. h11, the parser
+// uvicorn uses when httptools is missing, accepts most of them (it refuses
+// U+0000, U+000B and U+000C, besides CR and LF); the page refuses them all,
+// whichever parser the server runs.
+// Leading and trailing whitespace is trimmed when Apply reads the field
+// (readSessionFields).
+function tokenCharError(token) {
+  if (/[^\x00-\xff]/.test(token)) {
+    return 'The API token contains a character above U+00FF (such as € or an emoji). A browser cannot send it in the Authorization header, so nothing is sent with this token. Spaces and Latin-1 characters such as é are accepted.';
+  }
+  if (/[\x00-\x08\x0a-\x1f\x7f]/.test(token)) {
+    return 'The API token contains a control character (U+0000 to U+001F other than tab, or U+007F). uvicorn refuses it in a header when it parses HTTP with httptools (uvicorn[standard]), so nothing is sent with this token.';
+  }
+  return '';
+}
+
+function sessionError() {
+  const lock = pageLock();
+  if (lock) return lock;
+  if (urlCarriesToken()) {
+    return 'Do not put the API token in the URL. Paste it into the Bearer field.';
+  }
+  if (st.halted) return st.halted;
+  if (!jwt()) {
+    return document.getElementById('jwtInp').value.trim()
+      ? 'Press Apply (or Enter in a connection field) to use the token in the Bearer field.'
+      : 'API token required. Paste TENIR_API_TOKEN (Bearer, at least 32 characters), then press Apply.';
+  }
+  const badChar = tokenCharError(jwt());
+  if (badChar) return badChar;
+  if (!operatorId()) return 'Operator id required. It must match TENIR_OPERATOR_ID.';
+  try { apiBase(); wsBase(); }
+  catch (e) { return e.message; }
+  return '';
+}
+
+function hdrs() {
+  return {
+    'Content-Type': 'application/json',
+    'Authorization': 'Bearer ' + jwt()
+  };
+}
+
+// The server selects this name, so the token-bearing protocol is never echoed back.
+const WS_SELECTED_PROTOCOL = 'tenir.cockpit.v1';
+// The close code and reason the server's hub sends to a client it dropped
+// because the client did not take broadcast frames in time
+// (DROPPED_CLIENT_CLOSE_CODE in ws_hub.py). uvicorn also closes with 1011
+// ('keepalive ping timeout'), so the page matches the reason as well.
+const DROPPED_CLOSE_CODE = 1011;
+const DROPPED_CLOSE_REASON = 'Client did not keep up';
+
+function wsProtocol(token) {
+  const bytes = new TextEncoder().encode(token);
+  let binary = '';
+  bytes.forEach(b => { binary += String.fromCharCode(b); });
+  const b64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return 'bearer.b64url.' + b64;
+}
 
 // ── TABS ───────────────────────────────────────────────────
 document.querySelectorAll('.tab').forEach(b => {
@@ -694,16 +904,49 @@ document.querySelectorAll('.tab').forEach(b => {
 });
 
 // ── API ────────────────────────────────────────────────────
+function detailText(detail) {
+  if (typeof detail === 'string') return detail;
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string') return detail.message;
+  if (detail == null) return 'request failed';
+  return JSON.stringify(detail);
+}
+
+// Neither Apply nor emptying the Bearer field cancels a request already
+// sent: the server may have processed it (an adjudication is then in the
+// ledger). Only its reply is dropped, and the page says so.
+const STALE_REPLY = 'Reply ignored after the session changed (Apply or a cleared token); the server may have processed the request.';
+const STALE_NO_REPLY = 'No reply came before the session changed (Apply or a cleared token); the server may have processed the request.';
+
 async function call(method, path, body=null) {
+  const blocked = sessionError();
+  if (blocked) throw new Error(blocked);
   const opts = { method, headers: hdrs() };
   if (body) opts.body = JSON.stringify(body);
-  const r = await fetch(API + path, opts);
-  const d = await r.json().catch(() => ({ detail: r.statusText }));
+  const gen = st.gen;
+  let r;
+  try { r = await fetch(apiBase() + path, opts); }
+  catch (_) {
+    if (gen === st.gen) haltLink('The R5 server did not answer.');
+    throw new Error(st.halted || STALE_NO_REPLY);
+  }
+  const parsed = await r.json().catch(() => ({ detail: r.statusText }));
+  // A reply that arrives after a halt, a new Apply or a cleared token may
+  // come from another process on this port, or answer an older session: it
+  // is not shown.
+  if (gen !== st.gen) throw new Error(st.halted || STALE_REPLY);
+  const d = (parsed && typeof parsed === 'object') ? parsed : { detail: parsed };
   if (!r.ok) {
-    const msg = d.detail || JSON.stringify(d);
-    if (r.status === 403) throw new Error(`403 — Insufficient credentials: ${msg}`);
-    if (r.status === 401) throw new Error('401 — Authentication required');
-    throw new Error(`${r.status} — ${msg}`);
+    const msg = detailText(d.detail);
+    if (r.status === 401) {
+      throw new Error('401 — Bearer token required. Paste TENIR_API_TOKEN (at least 32 characters).');
+    }
+    if (r.status === 403) {
+      throw new Error('403 — Operator identity is not authorized. The operator id must match TENIR_OPERATOR_ID. ' + msg);
+    }
+    if (r.status === 422 && /runtime_object|ENFORCE|schema 1\.2/i.test(msg)) {
+      throw new Error('422 — ENFORCE accepts only a canonical TENIR 2.0 schema 1.2 runtime_object. raw_input is rejected. ' + msg);
+    }
+    throw new Error(r.status + ' — ' + msg);
   }
   return d;
 }
@@ -723,17 +966,48 @@ function sColor(s) {
 }
 const CES_CLASS = {
   REST:'b-teal', METABOLIZING:'b-blue', TENSION:'b-amber',
-  SIGNAL_CONFLICT:'b-orange', COLLAPSE:'b-red'
+  SIGNAL_CONFLICT:'b-orange', COLLAPSE:'b-red', SCHIZOPHRENIA:'b-orange'
 };
-const MEM_CLASS = { PASS:'b-teal', FLAG:'b-amber', BLOCK:'b-red' };
+const MEM_CLASS = {
+  PASS:'b-teal', FLAG:'b-amber', BLOCK:'b-red',
+  allow:'b-teal', allow_with_alert:'b-amber',
+  allow_with_intended_block:'b-orange', block:'b-red',
+  NOT_EVALUATED:'b-dim'
+};
 const CES_COLOR = {
   REST:'var(--teal)', METABOLIZING:'var(--blue)', TENSION:'var(--amber)',
   SIGNAL_CONFLICT:'var(--orange)', COLLAPSE:'var(--red)'
 };
 
 // ── UPDATE POSTURE BAR ─────────────────────────────────────
-function updateBar(d) {
-  st.s = d.s_score;
+function asView(d) {
+  if (!d || typeof d !== 'object') return {};
+  const view = (d.payload && typeof d.payload === 'object') ? Object.assign({}, d, d.payload) : Object.assign({}, d);
+  if (!view.operating_mode && view.mode) view.operating_mode = view.mode;
+  if (view.current_epoch != null && view.epoch_id == null) view.epoch_id = asText(view.current_epoch);
+  if (view.entry_hash && !view.latest_hash) view.latest_hash = view.entry_hash;
+  return view;
+}
+
+// Server, ledger and WebSocket values are untrusted JSON. String() throws on
+// an object whose toString is not a function, so objects are serialised.
+function asText(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') return value;
+  try { return typeof value === 'object' ? JSON.stringify(value) : String(value); }
+  catch (_) { return '[unreadable]'; }
+}
+
+function asNumber(value) {
+  if (typeof value === 'boolean' || typeof value === 'object' || value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function updateBar(raw) {
+  const d = asView(raw);
+  if (d.operating_mode) st.mode = asText(d.operating_mode);
+  st.s = asNumber(d.s_score);
   const p = posture(st.s);
 
   const pb = document.getElementById('pbPosture');
@@ -741,7 +1015,7 @@ function updateBar(d) {
   pb.className = 'badge ' + (p==='NORMAL'?'b-teal':p==='CAUTION'?'b-amber':'b-red');
 
   const pc = document.getElementById('pbCES');
-  const cv = d.ces_state || '—';
+  const cv = asText(d.ces_state) || '—';
   pc.textContent = cv;
   pc.className = 'badge ' + (CES_CLASS[cv] || 'b-dim');
 
@@ -749,17 +1023,19 @@ function updateBar(d) {
   document.getElementById('pbS').style.color = sColor(st.s);
 
   const pm = document.getElementById('pbMem');
-  const mv = d.membrane_decision || '—';
+  const mv = asText(d.membrane_decision) || '—';
   pm.textContent = mv;
   pm.className = 'badge ' + (MEM_CLASS[mv] || 'b-dim');
 
-  document.getElementById('pbMode').textContent = d.operating_mode || '—';
+  document.getElementById('pbMode').textContent = asText(d.operating_mode) || '—';
 
-  if (d.latest_hash) document.getElementById('pbHash').textContent = d.latest_hash.slice(0,18) + '…';
-  if (d.epoch_id) document.getElementById('epochLbl').textContent = 'epoch · ' + d.epoch_id.slice(0,8);
+  if (d.latest_hash) document.getElementById('pbHash').textContent = asText(d.latest_hash).slice(0, 18) + '…';
+  if (d.epoch_id != null && d.epoch_id !== '') {
+    document.getElementById('epochLbl').textContent = 'epoch · ' + asText(d.epoch_id).slice(0, 8);
+  }
 
   drawGauge(st.s);
-  updateDerivs(d.ds_de, d.d2s_de2);
+  updateDerivs(asNumber(d.ds_de), asNumber(d.d2s_de2));
 }
 
 // ── GAUGE (canvas arc) ─────────────────────────────────────
@@ -846,8 +1122,8 @@ function updateDerivs(ds, d2s) {
 // ── TRAJECTORY CANVAS ──────────────────────────────────────
 function pushPoint(d) {
   const pt = {
-    p: d.pressure ?? null, v: d.velocity ?? null,
-    k: d.capacity ?? null, s: d.s_score ?? null,
+    p: asNumber(d.pressure), v: asNumber(d.velocity),
+    k: asNumber(d.capacity), s: asNumber(d.s_score),
     t: Date.now()
   };
   st.buf.push(pt);
@@ -935,61 +1211,154 @@ function addEvent(d, type='EVENT') {
 
   const t = new Date();
   const ts = t.toTimeString().split(' ')[0];
-  const ces = d.ces_state || type;
-  const col = CES_COLOR[ces] || 'var(--txt)';
-  const h = d.hash || d.entry_hash || '';
-  const mem = d.membrane_decision || '';
+  const ces = asText(d.ces_state || type);
+  const col = Object.prototype.hasOwnProperty.call(CES_COLOR, ces) ? CES_COLOR[ces] : 'var(--txt)';
+  const h = asText(d.hash || d.entry_hash || '');
+  const mem = asText(d.membrane_decision || '');
 
   const div = document.createElement('div');
   div.className = 'ev';
-  div.innerHTML = `
-    <div class="ev-t">${ts}</div>
-    <div class="ev-b">
-      <div class="ev-type" style="color:${col}">${ces}</div>
-      <div class="ev-meta">S=${d.s_score!=null?d.s_score.toFixed(3):'—'}${mem?' · '+mem:''}</div>
-      ${h?`<div class="ev-hash">${h.slice(0,22)}…</div>`:''}
-    </div>`;
+  const timeEl = document.createElement('div');
+  timeEl.className = 'ev-t';
+  timeEl.textContent = ts;
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'ev-b';
+  const typeEl = document.createElement('div');
+  typeEl.className = 'ev-type';
+  typeEl.style.color = col;
+  typeEl.textContent = ces;
+  const metaEl = document.createElement('div');
+  metaEl.className = 'ev-meta';
+  const sv = asNumber(d.s_score);
+  const score = sv != null ? sv.toFixed(3) : '—';
+  metaEl.textContent = 'S=' + score + (mem ? ' · ' + mem : '');
+  bodyEl.append(typeEl, metaEl);
+  if (h) {
+    const hashEl = document.createElement('div');
+    hashEl.className = 'ev-hash';
+    hashEl.textContent = h.slice(0, 22) + '…';
+    bodyEl.appendChild(hashEl);
+  }
+  div.append(timeEl, bodyEl);
   stream.insertBefore(div, stream.firstChild);
   while (stream.children.length > 50) stream.removeChild(stream.lastChild);
 }
 
 // ── WEBSOCKET ──────────────────────────────────────────────
+function closeWS() {
+  if (st.wsTimer) { clearTimeout(st.wsTimer); st.wsTimer = null; }
+  if (!st.ws) return;
+  const sock = st.ws;
+  st.ws = null;
+  sock.onclose = null;
+  sock.onerror = null;
+  sock.onmessage = null;
+  try { sock.close(); } catch (_) {}
+}
+
 function connectWS() {
   const dot = document.getElementById('wsDot');
   const lbl = document.getElementById('wsLbl');
-  dot.className = 'ws-dot'; lbl.textContent = 'Connecting…';
-  try { st.ws = new WebSocket(WS_URL); } catch(e) { schedRetry(); return; }
+  closeWS();
+  const blocked = sessionError();
+  if (blocked) {
+    dot.className = 'ws-dot';
+    lbl.textContent = 'token required';
+    return;
+  }
+  let url;
+  try { url = wsBase() + '/ws/vps'; }
+  catch (e) {
+    dot.className = 'ws-dot fail';
+    lbl.textContent = 'bad ws url';
+    return;
+  }
+  dot.className = 'ws-dot';
+  lbl.textContent = 'Connecting…';
+  try { st.ws = new WebSocket(url, [WS_SELECTED_PROTOCOL, wsProtocol(jwt())]); }
+  catch (e) { schedRetry(); return; }
 
+  let opened = false;
+  const gen = st.gen;
   st.ws.onopen = () => {
-    dot.className = 'ws-dot live'; lbl.textContent = 'ws://localhost:8000/ws/vps';
+    if (gen !== st.gen) return;
+    opened = true;
+    dot.className = 'ws-dot live';
+    lbl.textContent = url.replace(/^wss?:\/\//, '');
     st.wsDelay = 1200;
   };
   st.ws.onmessage = e => {
     try {
-      const d = JSON.parse(e.data);
-      updateBar(d); pushPoint(d); addEvent(d);
-    } catch(_) {}
+      const d = asView(JSON.parse(e.data));
+      if (d.type === 'CONNECTED' || d.type === 'PONG') return;
+      if (d.type === 'LEDGER_APPEND' || d.s_score == null) {
+        addEvent(d, d.type || 'EVENT');
+        return;
+      }
+      updateBar(d); pushPoint(d); addEvent(d, d.type || 'EVENT');
+    } catch (_) {}
   };
-  st.ws.onclose = () => { dot.className='ws-dot fail'; lbl.textContent='Disconnected'; schedRetry(); };
-  st.ws.onerror = () => { dot.className='ws-dot fail'; };
+  st.ws.onclose = (event) => {
+    // The page closes its own sockets through closeWS, which removes this
+    // handler first. A refused handshake (wrong token or origin) is not
+    // retried with the same token. A stream that was open and closed means
+    // the server went away, or (code 1011 with the hub's reason) that the
+    // server dropped this page because it fell behind the stream: everything
+    // carrying the token stops until Apply either way. Any other close,
+    // uvicorn's own 1011 keepalive timeout included, gets the generic text. The close reason comes from the other
+    // end of the socket and is written as text (haltLink uses textContent).
+    if (opened) {
+      const why = event.reason ? ', reason "' + event.reason + '"' : '';
+      if (event.code === DROPPED_CLOSE_CODE && event.reason === DROPPED_CLOSE_REASON) {
+        haltLink(
+          'The server dropped this page because it fell behind the live stream (code 1011' + why + ').',
+          'Automatic requests are stopped. Press Apply to reconnect.'
+        );
+        return;
+      }
+      haltLink('The live stream closed (code ' + event.code + why + ').');
+      return;
+    }
+    st.ws = null;
+    dot.className = 'ws-dot fail';
+    lbl.textContent = 'refused';
+    // No automatic poll runs without the stream; Apply tries again.
+  };
+  st.ws.onerror = () => { dot.className = 'ws-dot fail'; };
 }
 function schedRetry() {
-  setTimeout(connectWS, st.wsDelay);
-  st.wsDelay = Math.min(st.wsDelay*1.8, 30000);
+  if (sessionError()) return;
+  st.wsTimer = setTimeout(connectWS, st.wsDelay);
+  st.wsDelay = Math.min(st.wsDelay * 1.8, 30000);
 }
 
 // ── POLL FALLBACK (every 5s) ───────────────────────────────
 async function poll() {
+  const hint = document.getElementById('connHint');
+  const blocked = sessionError();
+  if (blocked) {
+    hint.textContent = urlNotice ? urlNotice + ' ' + blocked : blocked;
+    return;
+  }
+  const gen = st.gen;
   try {
     const d = await call('GET','/api/v1/state');
+    if (st.halted) return;
     updateBar(d);
+    hint.textContent = 'Connected · ' + (st.mode || d.mode || 'mode unknown') + ' · loopback only';
     const wsLive = st.ws && st.ws.readyState === WebSocket.OPEN;
     if (!wsLive) { pushPoint(d); addEvent(d, 'POLL'); }
-  } catch(_) {}
+  } catch (e) {
+    // The hint belongs to the current Apply: a poll started before it (or
+    // before a halt, which writes its own message) leaves it alone, so a
+    // late reply cannot replace, for example, the 401 guidance.
+    if (gen !== st.gen) return;
+    hint.textContent = e.message;
+  }
 }
 
 // ── SLIDERS ───────────────────────────────────────────────
-[['slP','vP',2],['slV','vV',2],['slK','vK',2],['slO','vO',1]].forEach(([sid,vid,dp]) => {
+[['slP','vP',2],['slV','vV',2],['slK','vK',2],['slO','vO',2]].forEach(([sid,vid,dp]) => {
   document.getElementById(sid).addEventListener('input', function() {
     document.getElementById(vid).textContent = parseFloat(this.value).toFixed(dp);
   });
@@ -1006,28 +1375,31 @@ document.getElementById('adjBtn').addEventListener('click', async () => {
   hint.style.display='none'; badge.style.display='none'; detail.textContent='';
 
   try {
-    // AdjudicationRequest takes raw_input: str (natural language OR JSON EventSample)
-    // The NSL engine extracts: pressure, velocity, capacity, option_space
-    const params = {
-      pressure:     parseFloat(document.getElementById('slP').value),
-      velocity:     parseFloat(document.getElementById('slV').value),
-      capacity:     parseFloat(document.getElementById('slK').value),
-      option_space: parseFloat(document.getElementById('slO').value),
+    const op = operatorId();
+    const runtime = buildRuntimeObject(op);
+    const body = {
+      runtime_object: runtime,
+      actor_ref: op,
+      case_id: runtime.trace.trace_id
     };
-    const op = document.getElementById('opId').value.trim();
-    const body = { raw_input: JSON.stringify(params) };
-    if (op) body.actor_ref = op;
-
-    const r = await call('POST','/api/v1/adjudicate',body);
+    const r = await call('POST','/api/v1/adjudicate', body);
     const v = r.membrane_decision || r.decision || '—';
     badge.textContent = v;
     badge.className = 'badge ' + (MEM_CLASS[v]||'b-dim');
     badge.style.display = 'inline-flex';
-    detail.textContent = `S=${r.s_score?.toFixed(4)||'—'} · ${r.ces_state||'—'} · ${r.event_id?.slice(0,10)||''}`;
+    const sv = asNumber(r.s_score);
+    const score = sv != null ? sv.toFixed(4) : '—';
+    detail.textContent = `S=${score} · ${r.ces_state||'—'} · ${r.operating_mode||st.mode||''} · ${(r.entry_id||'').slice(0,10)}`;
 
-    updateBar(r); pushPoint(r); addEvent({...r,type:'ADJUDICATION'});
+    updateBar(Object.assign({ pressure: runtime.scores.pressure, velocity: runtime.scores.velocity, capacity: runtime.scores.capacity }, r));
+    pushPoint(Object.assign({ pressure: runtime.scores.pressure, velocity: runtime.scores.velocity, capacity: runtime.scores.capacity }, r));
+    addEvent(Object.assign({}, r, { type:'ADJUDICATION' }));
   } catch(e) {
-    detail.innerHTML = `<span class="err-box">${e.message}</span>`;
+    detail.replaceChildren();
+    const box = document.createElement('span');
+    box.className = 'err-box';
+    box.textContent = e.message;
+    detail.appendChild(box);
   } finally {
     btn.disabled=false; btn.textContent='ADJUDICATE';
   }
@@ -1038,11 +1410,17 @@ document.getElementById('btnLoad').addEventListener('click', async () => {
   const btn=document.getElementById('btnLoad');
   btn.disabled=true; btn.textContent='LOADING…';
   try {
-    const d = await call('GET','/api/v1/ledger/recent?limit=100');
-    st.entries = d.entries || d || [];
+    const d = await call('GET','/api/v1/ledger/recent?n=100');
+    st.entries = Array.isArray(d) ? d : (d.entries || []);
     renderTL(st.entries);
   } catch(e) {
-    document.getElementById('timeline').innerHTML = `<div class="err-box" style="margin:16px">${e.message}</div>`;
+    const tl = document.getElementById('timeline');
+    tl.replaceChildren();
+    const box = document.createElement('div');
+    box.className = 'err-box';
+    box.style.margin = '16px';
+    box.textContent = e.message;
+    tl.appendChild(box);
   } finally { btn.disabled=false; btn.textContent='LOAD ENTRIES'; }
 });
 
@@ -1055,7 +1433,7 @@ document.getElementById('btnVerify').addEventListener('click', async () => {
     document.getElementById('chainDot').className = 'chdot ' + (ok?'ok':'bad');
     document.getElementById('chainLbl').textContent = ok
       ? `Chain valid · ${r.entry_count||''} entries`
-      : `Chain INVALID · ${r.error||'hash mismatch'}`;
+      : `Chain INVALID · ${r.broken_links != null ? r.broken_links + ' broken links' : (r.error || 'hash mismatch')}`;
     document.getElementById('chainBadge').style.borderColor = ok?'rgba(0,200,150,.25)':'rgba(232,64,64,.25)';
   } catch(e) {
     document.getElementById('chainDot').className='chdot bad';
@@ -1077,48 +1455,96 @@ document.getElementById('fSearch').addEventListener('input', () => {
   renderTL(q ? st.entries.filter(e=>JSON.stringify(e).toLowerCase().includes(q)) : st.entries);
 });
 
+function chip(text, className) {
+  const span = document.createElement('span');
+  span.className = 'badge ' + className;
+  span.style.fontSize = '9px';
+  span.textContent = text;
+  return span;
+}
+
 function renderTL(entries) {
   const tl = document.getElementById('timeline');
+  tl.replaceChildren();
   if (!entries.length) {
-    tl.innerHTML = '<div style="text-align:center;color:var(--dim);font-size:11px;padding:32px">No entries match.</div>';
+    const empty = document.createElement('div');
+    empty.className = 'tl-empty';
+    empty.textContent = 'No entries match.';
+    tl.appendChild(empty);
     return;
   }
-  tl.innerHTML = '';
-  [...entries].reverse().forEach((entry,idx) => {
-    const type = entry.entry_type || entry.type || 'UNKNOWN';
-    const ts = entry.timestamp ? new Date(entry.timestamp*1000) : new Date();
+  [...entries].reverse().forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') entry = { value: entry };
+    const type = asText(entry.entry_type || entry.type || 'UNKNOWN');
+    const ts = entryDate(entry.timestamp);
     const rel = relTime(ts);
-    const hash = entry.hash || entry.entry_hash || '';
-    const parentHash = entry.parent_hash || '';
-    const op = entry.operator_id || entry.actor || '';
-    const ces = entry.ces_state || '';
-    const dec = entry.membrane_decision || entry.decision || '';
-
-    const typeClass = {ADJUDICATION:'b-blue',TRANSITION:'b-purple',OATH:'b-amber',GENESIS:'b-dim'}[type]||'b-dim';
-    const dotClass  = {ADJUDICATION:'td-ADJ',TRANSITION:'td-TRANS',OATH:'td-OATH',GENESIS:'td-GEN'}[type]||'td-GEN';
+    const hash = asText(entry.hash || entry.entry_hash || '');
+    const parentHash = asText(entry.previous_hash || entry.parent_hash || '');
+    const op = asText(entry.override_operator || entry.operator_id || entry.actor || '');
+    const ces = asText(entry.ces_state || '');
+    const dec = asText(entry.membrane_decision || entry.decision || '');
+    const known = { ADJUDICATION:'b-blue', TRANSITION:'b-purple', OATH:'b-amber', GENESIS:'b-dim',
+      observation:'b-blue', control_transition:'b-purple' };
+    const dots = { ADJUDICATION:'td-ADJ', TRANSITION:'td-TRANS', OATH:'td-OATH', GENESIS:'td-GEN',
+      observation:'td-ADJ', control_transition:'td-TRANS' };
 
     const row = document.createElement('div');
-    row.className='tl-row';
-    row.innerHTML = `
-      <div class="tl-t">
-        <div class="tl-rel">${rel}</div>
-        <div class="tl-tabs">${ts.toTimeString().split(' ')[0]}</div>
-      </div>
-      <div class="tl-dot-col"><div class="tl-dot ${dotClass}"></div></div>
-      <div class="tl-card" id="tlc${idx}">
-        <div class="tl-head" onclick="togTL(${idx})">
-          <span class="badge ${typeClass}" style="font-size:9px">${type}</span>
-          ${ces?`<span class="badge ${CES_CLASS[ces]||'b-dim'}" style="font-size:9px">${ces}</span>`:''}
-          ${dec?`<span class="badge ${MEM_CLASS[dec]||'b-dim'}" style="font-size:9px">${dec}</span>`:''}
-          ${op?`<span class="tl-op">${op}</span>`:''}
-          ${hash?`<span class="tl-hp">${hash.slice(0,14)}…</span>`:''}
-          <div class="tl-int ${hash?'ok':'nd'}"></div>
-        </div>
-        <div class="tl-detail" id="tld${idx}">
-          <pre class="json-pre">${JSON.stringify(entry,null,2)}</pre>
-          ${parentHash?`<div style="font-size:10px;color:var(--dim);margin-top:8px">← parent: ${parentHash.slice(0,22)}…</div>`:''}
-        </div>
-      </div>`;
+    row.className = 'tl-row';
+    const timeCol = document.createElement('div');
+    timeCol.className = 'tl-t';
+    const relEl = document.createElement('div');
+    relEl.className = 'tl-rel';
+    relEl.textContent = rel;
+    const absEl = document.createElement('div');
+    absEl.className = 'tl-tabs';
+    absEl.textContent = ts.toTimeString().split(' ')[0];
+    timeCol.append(relEl, absEl);
+    const dotCol = document.createElement('div');
+    dotCol.className = 'tl-dot-col';
+    const dot = document.createElement('div');
+    dot.className = 'tl-dot ' + (dots[type] || 'td-GEN');
+    dotCol.appendChild(dot);
+    const card = document.createElement('div');
+    card.className = 'tl-card';
+    card.id = 'tlc' + idx;
+    const head = document.createElement('div');
+    head.className = 'tl-head';
+    head.addEventListener('click', () => togTL(idx));
+    head.appendChild(chip(type, known[type] || 'b-dim'));
+    if (ces) head.appendChild(chip(ces, CES_CLASS[ces] || 'b-dim'));
+    if (dec) head.appendChild(chip(dec, MEM_CLASS[dec] || 'b-dim'));
+    if (op) {
+      const opEl = document.createElement('span');
+      opEl.className = 'tl-op';
+      opEl.textContent = op;
+      head.appendChild(opEl);
+    }
+    if (hash) {
+      const hp = document.createElement('span');
+      hp.className = 'tl-hp';
+      hp.textContent = hash.slice(0, 14) + '…';
+      head.appendChild(hp);
+    }
+    const mark = document.createElement('div');
+    mark.className = 'tl-int ' + (hash ? 'ok' : 'nd');
+    head.appendChild(mark);
+    const detail = document.createElement('div');
+    detail.className = 'tl-detail';
+    detail.id = 'tld' + idx;
+    const pre = document.createElement('pre');
+    pre.className = 'json-pre';
+    pre.textContent = JSON.stringify(entry, null, 2);
+    detail.appendChild(pre);
+    if (parentHash) {
+      const parent = document.createElement('div');
+      parent.style.fontSize = '10px';
+      parent.style.color = 'var(--dim)';
+      parent.style.marginTop = '8px';
+      parent.textContent = '← parent: ' + parentHash.slice(0, 22) + '…';
+      detail.appendChild(parent);
+    }
+    card.append(head, detail);
+    row.append(timeCol, dotCol, card);
     tl.appendChild(row);
   });
 }
@@ -1126,6 +1552,106 @@ function renderTL(entries) {
 function togTL(idx) {
   document.getElementById(`tlc${idx}`).classList.toggle('exp');
   document.getElementById(`tld${idx}`).classList.toggle('open');
+}
+
+function entryDate(ts) {
+  if (ts == null || ts === '') return new Date();
+  if (typeof ts === 'number') return new Date(ts < 1e12 ? ts * 1000 : ts);
+  if (typeof ts !== 'string') return new Date();
+  const parsed = new Date(ts);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+}
+
+function unitScore(name, value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 1) {
+    throw new Error(name + ' must be between 0 and 1. ENFORCE rejects raw_input and requires a schema 1.2 runtime_object.');
+  }
+  return n;
+}
+
+function buildRuntimeObject(op) {
+  const pressure = unitScore('pressure', document.getElementById('slP').value);
+  const velocity = unitScore('velocity', document.getElementById('slV').value);
+  const capacity = unitScore('capacity', document.getElementById('slK').value);
+  const optionSpace = unitScore('option_space', document.getElementById('slO').value);
+  const stability = capacity / ((pressure * velocity) + 1e-6);
+  const now = new Date().toISOString();
+  const structural = {
+    pressure: pressure,
+    velocity: velocity,
+    capacity: capacity,
+    option_space: optionSpace,
+    tau_integrity: 'intact',
+    stability: stability
+  };
+  return {
+    engine_spec_version: 'TENIR-2.0',
+    rubric_version: 'operator-cockpit-1.0',
+    timestamp_utc: now,
+    identity: {
+      unit_name: op || 'operator-cockpit',
+      entity_class: 'organization',
+      declared_scale: 'team'
+    },
+    tau: {
+      tau_hypothesis: 'Preserve accountable human authority.',
+      tau_integrity: 'intact'
+    },
+    epistemic: {
+      status: 'ok',
+      evidence_quality: 0.85,
+      manipulation_risk: 0.05,
+      drift: 0.05,
+      epistemic_surrender_risk: 0.05,
+      confidence_ceiling: 'high'
+    },
+    scores: {
+      pressure: pressure,
+      velocity: velocity,
+      capacity: capacity,
+      option_space: optionSpace,
+      stability: stability,
+      cooperative_control_score: 0.8,
+      trajectory_risk_score: Math.min(1, pressure * 0.5),
+      irreversible_pathway_materiality: 0.1
+    },
+    collapse_flags: [],
+    posture: 'NORMAL',
+    compliance_class: 'illustrative',
+    degraded_mode: ['none'],
+    active_profiles: [],
+    suppressed_profiles: [],
+    profile_conflicts: [],
+    narrative_distortion_summary: {},
+    irreversible_pathway_assessment: {
+      materially_affects_irreversible_pathway: false,
+      raw_data_human_verification_required: false,
+      human_verified_raw_data: false
+    },
+    assumptions: [],
+    trace: {
+      trace_id: 'cockpit-' + Date.now(),
+      stages: []
+    },
+    synthesis: {
+      structural_core: structural,
+      epistemic_state: {},
+      final_posture: 'NORMAL',
+      rationale: ['Operator cockpit slider submission.'],
+      degraded_inputs: []
+    },
+    schema_version: '1.2',
+    constraint_geometry: {
+      geometry_id: 'tenir-2.0-reference',
+      coordinates: {
+        authority: 0.95,
+        context_fit: 0.95,
+        authority_source: 'operator cockpit local session',
+        context_source: 'operator cockpit slider submission'
+      }
+    }
+  };
 }
 
 function relTime(ts) {
@@ -1137,22 +1663,123 @@ function relTime(ts) {
 }
 
 // ── CEREMONY ───────────────────────────────────────────────
-const mkNonce = () => 'nonce-'+Date.now()+'-'+Math.random().toString(36).slice(2,9);
-document.getElementById('tNonce').value = mkNonce();
-document.getElementById('btnNonce').addEventListener('click', () => {
-  document.getElementById('tNonce').value = mkNonce();
+function showBox(parent, kind, text) {
+  parent.replaceChildren();
+  const box = document.createElement('div');
+  box.className = kind;
+  box.textContent = text;
+  parent.appendChild(box);
+}
+
+function syncOperatorFields(op = operatorId()) {
+  if (!op) return;
+  document.getElementById('oathOp').value = op;
+  document.getElementById('tOp').value = op;
+}
+
+function storageGet(key) {
+  try { return sessionStorage.getItem(key) || ''; }
+  catch (_) { return ''; }
+}
+
+function storageSet(key, value) {
+  try { sessionStorage.setItem(key, value); }
+  catch (_) {}
+}
+
+function purgeStoredToken() {
+  try { sessionStorage.removeItem(LEGACY_TOKEN_KEY); }
+  catch (_) {}
+}
+
+function rememberSession() {
+  // The bearer token is memory-only. A reload must ask for it again.
+  purgeStoredToken();
+  [
+    ['apiBase', STORE.api],
+    ['wsBase', STORE.ws],
+    ['opSession', STORE.op]
+  ].forEach(([id, key]) => storageSet(key, document.getElementById(id).value));
+  syncOperatorFields();
+}
+
+function loadSession() {
+  purgeStoredToken();
+  const query = new URLSearchParams(location.search);
+  // api and ws in the URL are ignored: a link must not choose where the token goes.
+  document.getElementById('apiBase').value = storageGet(STORE.api);
+  document.getElementById('wsBase').value = storageGet(STORE.ws);
+  document.getElementById('opSession').value = storageGet(STORE.op);
+  document.getElementById('jwtInp').value = '';
+  if (urlCarriesToken()) {
+    document.getElementById('connHint').textContent = 'Do not put the API token in the URL. Paste it into the Bearer field.';
+  } else if (query.has('api') || query.has('ws')) {
+    urlNotice = 'The api and ws URL parameters are ignored. This cockpit talks only to the server that served the page.';
+    document.getElementById('connHint').textContent = urlNotice;
+  }
+  syncOperatorFields(document.getElementById('opSession').value.trim());
+}
+
+function applySession() {
+  readSessionFields();
+  st.halted = '';
+  st.gen++;
+  st.wsDelay = 1200;
+  rememberSession();
+  closeWS();
+  connectWS();
+  poll();
+}
+
+// Apply is the only step that starts a session: the Apply button, or Enter
+// in one of the four connection fields. Editing a field sends nothing and,
+// apart from emptying the Bearer field (below), changes nothing until then
+// (readSessionFields). A field's change event used
+// to apply as well, so typing the token and clicking Apply applied twice: two
+// polls and two WebSocket handshakes carrying the token, whose replies could
+// arrive in either order. One explicit action gives one poll and one
+// handshake, and a lost connection resumes only on that action.
+//
+// A held Enter repeats its keydown, and an IME that commits text with Enter
+// can deliver that keydown too (isComposing, or keyCode 229 after
+// compositionend in Safari): neither applies, only a fresh Enter does.
+document.getElementById('btnApplyConn').addEventListener('click', applySession);
+['apiBase','wsBase','opSession','jwtInp'].forEach(id => {
+  document.getElementById(id).addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.repeat || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    applySession();
+  });
+});
+
+// Emptying the Bearer field is how an operator takes the token away, so it
+// does not wait for Apply: the token in use is cleared, the stream is closed
+// (which also stops the 5 s poll and any retry), and replies to requests
+// already sent are not shown. A field edited to another token still waits
+// for Apply.
+function clearSessionToken() {
+  session.token = '';
+  st.gen++;
+  closeWS();
+  document.getElementById('wsDot').className = 'ws-dot';
+  document.getElementById('wsLbl').textContent = 'token required';
+  document.getElementById('connHint').textContent = 'API token cleared. Paste it and press Apply.';
+}
+document.getElementById('jwtInp').addEventListener('input', () => {
+  if (session.token && !document.getElementById('jwtInp').value.trim()) clearSessionToken();
 });
 
 document.getElementById('btnOath').addEventListener('click', async () => {
   const btn = document.getElementById('btnOath');
   const res = document.getElementById('oathRes');
-  const op = document.getElementById('oathOp').value.trim();
-  if (!op) { res.innerHTML='<div class="err-box">operator_id required</div>'; return; }
-  btn.disabled=true; btn.textContent='REQUESTING…'; res.innerHTML='';
+  syncOperatorFields();
+  const op = document.getElementById('oathOp').value.trim() || operatorId();
+  if (!op) { showBox(res, 'err-box', 'operator_id required'); return; }
+  btn.disabled=true; btn.textContent='REQUESTING…'; res.replaceChildren();
   try {
-    const r = await call('POST', `/api/v1/oath/sign?operator_id=${encodeURIComponent(op)}`);
+    const r = await call('POST', '/api/v1/oath/sign', { operator_id: op });
     const txt = r.oath_text || '';
-    const sig = r.oath_signature || r.signature || '';
+    const sig = r.signature || r.oath_signature || '';
     document.getElementById('oathTxt').value = txt;
     document.getElementById('oathSig').value = sig;
     document.getElementById('oathTxtGrp').style.display='flex';
@@ -1161,13 +1788,14 @@ document.getElementById('btnOath').addEventListener('click', async () => {
     document.getElementById('oathSigGrp').style.display='flex';
     document.getElementById('oathSigGrp').style.flexDirection='column';
     document.getElementById('oathSigGrp').style.gap='4px';
-    // pre-fill transition
     document.getElementById('tOp').value = op;
     document.getElementById('tOathTxt').value = txt;
     document.getElementById('tOathSig').value = sig;
-    res.innerHTML='<div class="ok-box">Oath signed. Transition form pre-filled.</div>';
+    document.getElementById('tNonce').value = r.nonce || '';
+    document.getElementById('tTimestamp').value = r.timestamp || '';
+    showBox(res, 'ok-box', 'Oath signed. Nonce and timestamp were copied into the transition form. Submit them unchanged.');
   } catch(e) {
-    res.innerHTML=`<div class="err-box">${e.message}</div>`;
+    showBox(res, 'err-box', e.message);
   } finally { btn.disabled=false; btn.textContent='REQUEST OATH'; }
 });
 
@@ -1180,33 +1808,46 @@ document.getElementById('btnCopySig').addEventListener('click', () => {
 document.getElementById('btnTrans').addEventListener('click', async () => {
   const btn=document.getElementById('btnTrans');
   const res=document.getElementById('transRes');
-  btn.disabled=true; btn.textContent='SUBMITTING…'; res.innerHTML='';
+  btn.disabled=true; btn.textContent='SUBMITTING…'; res.replaceChildren();
   try {
+    const nonce = document.getElementById('tNonce').value.trim();
+    const timestamp = document.getElementById('tTimestamp').value.trim();
+    if (!nonce || !timestamp) {
+      throw new Error('Sign an oath first. The nonce and timestamp come from the signature and must not be invented locally.');
+    }
     const body = {
       target_mode:    document.getElementById('tMode').value,
       operator_id:    document.getElementById('tOp').value.trim(),
       oath_text:      document.getElementById('tOathTxt').value.trim(),
       oath_signature: document.getElementById('tOathSig').value.trim(),
-      nonce:          document.getElementById('tNonce').value.trim(),
-      timestamp:      String(Math.floor(Date.now()/1000))
+      nonce:          nonce,
+      timestamp:      timestamp
     };
-    const r = await call('POST','/api/v1/transition',body);
-    res.innerHTML=`<div class="ok-box">
-      Transition committed.<br>
-      Mode: <b>${r.new_mode||r.operating_mode||'—'}</b><br>
-      Entry: <span style="font-family:var(--mono);font-size:10px">${r.event_id||r.entry_id||'—'}</span>
-    </div>`;
-    document.getElementById('tNonce').value = mkNonce(); // consume nonce
+    const r = await call('POST','/api/v1/transition', body);
+    const mode = r.to_mode || r.new_mode || r.operating_mode || '—';
+    const entry = r.ledger_entry_id || r.entry_id || r.event_id || '—';
+    showBox(res, 'ok-box', 'Transition committed.\nMode: ' + mode + '\nEntry: ' + entry + '\nSign a new oath before the next transition.\nThis R5 mode does not grant authority on the 5.7.x governance kernel.');
+    document.getElementById('tNonce').value = '';
+    document.getElementById('tTimestamp').value = '';
+    document.getElementById('tOathSig').value = '';
     poll();
   } catch(e) {
-    res.innerHTML=`<div class="err-box">${e.message}</div>`;
+    showBox(res, 'err-box', e.message);
   } finally { btn.disabled=false; btn.textContent='SUBMIT TRANSITION'; }
 });
 
 // ── BOOT ───────────────────────────────────────────────────
+loadSession();
+const initialLock = pageLock();
+if (initialLock) document.getElementById('connHint').textContent = initialLock;
 connectWS();
 poll();
-setInterval(poll, 5000);
+// Automatic polls carry the token, so they run only while the live stream
+// opened by the last Apply is open: that TCP connection is to the server
+// that answered Apply. A process that takes the port later cannot join it.
+setInterval(() => {
+  if (!st.halted && st.ws && st.ws.readyState === WebSocket.OPEN) poll();
+}, 5000);
 drawGauge(null);
 drawTraj();
 window.addEventListener('resize', () => { drawTraj(); drawGauge(st.s); });

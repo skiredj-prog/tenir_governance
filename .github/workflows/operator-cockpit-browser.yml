@@ -1,0 +1,83 @@
+name: Operator cockpit browser
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  operator-cockpit-browser:
+    name: Operator cockpit browser (Playwright + Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the exact PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Record the checked-out commit
+        run: |
+          echo "checked_out=$(git rev-parse HEAD)"
+          echo "github_sha=${{ github.sha }}"
+          echo "pr_head=${{ github.event.pull_request.head.sha }}"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          fi
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+
+      - name: Install the R5 runtime and Playwright Chromium
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[r5,test]"
+          python -m pip install "playwright==1.65.2"
+          python -m playwright install --with-deps chromium
+
+      - name: Run the cockpit browser suite with zero skips
+        env:
+          TENIR_REQUIRE_BROWSER: "1"
+          COCKPIT_ARTIFACT_DIR: cockpit-browser-artifacts
+        run: |
+          # The summary below runs even when pytest fails, so a red run still
+          # names the browser it used; the XML is uploaded with the screenshots.
+          # 18 cockpit cases and 1 VPS page case; the minimum below is their sum.
+          set +e
+          python -m pytest tests/test_operator_cockpit_browser.py tests/test_vps_page_frames_stay_text.py -q --tb=short --junitxml=cockpit-browser-artifacts/cockpit-browser.xml
+          rc=$?
+          set -e
+          python - << 'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("cockpit-browser-artifacts/cockpit-browser.xml").getroot()
+          suite = root if root.tag == "testsuite" else root.find("testsuite")
+          tests = int(suite.attrib.get("tests", "0"))
+          skipped = int(suite.attrib.get("skipped", "0"))
+          failures = int(suite.attrib.get("failures", "0"))
+          errors = int(suite.attrib.get("errors", "0"))
+          props = {p.attrib["name"]: p.attrib["value"] for p in suite.iter("property")}
+          print(
+              f"browser tests={tests} skipped={skipped} "
+              f"failures={failures} errors={errors} "
+              f"browser={props.get('browser_under_test', 'unknown')}"
+          )
+          if tests < 19 or skipped or failures or errors:
+              raise SystemExit(
+                  "browser suite must execute at least nineteen cases with zero skips"
+              )
+          PY
+          exit $rc
+
+      - name: Upload browser screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operator-cockpit-browser
+          path: cockpit-browser-artifacts
+          if-no-files-found: ignore

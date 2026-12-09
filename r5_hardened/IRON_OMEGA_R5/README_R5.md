@@ -44,8 +44,7 @@ R5_IRON_OMEGA/
 │       └── distributed_ledger.py   # Merkle tree, hash chain, peer consensus, KeyCeremony
 │
 ├── r5_server.py                    # Unified FastAPI server (replaces api/server.py)
-├── tests/
-│   └── test_r5_all.py              # Full test suite (56 tests)
+├── test_r5_all.py                  # R5 test suite (55 tests)
 └── requirements_r5.txt
 ```
 
@@ -56,10 +55,11 @@ R5_IRON_OMEGA/
 ### 1. Prerequisites
 
 ```bash
-# Neo4j (local or Docker)
+# Neo4j (local or Docker), published on loopback only, with a generated password
+export NEO4J_PASSWORD="$(python -c 'import secrets; print(secrets.token_hex(16))')"
 docker run -d --name neo4j-tenir \
-  -p 7474:7474 -p 7687:7687 \
-  -e NEO4J_AUTH=neo4j/tenir_password \
+  -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
+  -e NEO4J_AUTH="neo4j/$NEO4J_PASSWORD" \
   neo4j:5.17
 
 # Ollama (for LLM inference, optional)
@@ -71,7 +71,9 @@ curl -fsSL https://ollama.com/install.sh | sh
 ### 2. Install
 
 ```bash
-pip install -r requirements_r5.txt
+# From the repository root. The repository package provides tenir_kernel and
+# tenir_governance, which the server imports; requirements_r5.txt does not install it.
+python -m pip install -e '.[r5,test]'
 ```
 
 ### 3. Environment
@@ -79,25 +81,34 @@ pip install -r requirements_r5.txt
 ```bash
 export NEO4J_URI=bolt://localhost:7687
 export NEO4J_USER=neo4j
-export NEO4J_PASSWORD=tenir_password
+# NEO4J_PASSWORD comes from step 1 (same shell). To run without the graph, skip the
+# Neo4j container of step 1 and run: unset NEO4J_PASSWORD
 export NEO4J_DATABASE=tenir
 export NEO4J_SEED=true          # Seed partner_a/partner_b ontology on first run
 export OLLAMA_MODEL=grammar     # Use "grammar" until fine-tune is done
 export LEDGER_PATH=ledger/tenir_ledger.jsonl
-export OATH_SECRET=<change_in_production>
+export OATH_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export TENIR_API_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+export TENIR_OPERATOR_ID=op-aziz
 export PEER_NODES=              # Leave empty for single-node mode
 ```
 
 ### 4. Run
 
 ```bash
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+# From the repository root, in the shell of step 3. uvicorn imports r5_server
+# and its packages from this directory.
+cd r5_hardened/IRON_OMEGA_R5
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
-### 5. VPS Engine
+Bind to loopback. The server answers only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, plus the names listed in `TENIR_ALLOWED_HOSTS`.
+`--no-proxy-headers` stops uvicorn from taking the client address and scheme from `X-Forwarded-For` and `X-Forwarded-Proto`, which any local client can set: no proxy sits in front of this server.
 
-Open `r5_websocket/vps_live/vps_r5_live.html` in a browser.  
-The Three.js engine will automatically connect to `ws://localhost:8000/ws/vps`.
+### 5. Operator cockpit and VPS engine
+
+Open `http://127.0.0.1:8000/` for the operator cockpit (see `docs/GETTING_STARTED.md`).
+`r5_websocket/vps_live/vps_r5_live.html` opened from disk is refused: its `Origin` is not loopback, and `/ws/vps` needs the token subprotocol.
 
 ---
 
@@ -109,31 +120,38 @@ Accepts **natural language or JSON**:
 
 ```bash
 # Natural language (routed through NSL engine)
-curl -X POST http://localhost:8000/api/v1/adjudicate \
+curl -X POST http://127.0.0.1:8000/api/v1/adjudicate \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "Accelerate the partner_b-H2-2026 R&D project urgently due to budget risk"}'
 
-# Strict JSON (legacy V42CIron format)
-curl -X POST http://localhost:8000/api/v1/adjudicate \
+# Canonical TENIR 2.0 runtime_object (the only form ENFORCE accepts), run from the repository root
+curl -X POST http://127.0.0.1:8000/api/v1/adjudicate \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"raw_input": "{\"workflow_id\":\"WF-001\",\"workflow_type\":\"rnd\",\"pressure\":0.8,\"velocity\":0.7,\"capacity\":0.6,\"option_space\":0.4,\"source_ref\":\"erp\",\"actor_ref\":\"op-01\"}"}'
+  -d "{\"runtime_object\": $(cat tenir_kernel/examples/quickstart_runtime_object.json)}"
 ```
 
 ### `POST /api/v1/oath/sign`
 
 ```bash
-curl -X POST "http://localhost:8000/api/v1/oath/sign?operator_id=op-aziz"
+curl -X POST http://127.0.0.1:8000/api/v1/oath/sign \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"operator_id": "op-aziz"}'
 ```
 
 ### `POST /api/v1/transition`
 
 ```bash
-# Use the signature from /api/v1/oath/sign
-curl -X POST http://localhost:8000/api/v1/transition \
+# Use the signature, nonce and timestamp from /api/v1/oath/sign, unchanged.
+# ENFORCE is accepted only after a recorded SHADOW_CRITICAL transition.
+curl -X POST http://127.0.0.1:8000/api/v1/transition \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "operator_id": "op-aziz",
-    "target_mode": "ENFORCE",
+    "target_mode": "SHADOW_CRITICAL",
     "oath_text": "J'\''assume la friction. Je préserve le TAU.",
     "oath_signature": "<from sign endpoint>",
     "nonce": "<from sign endpoint>",
@@ -149,9 +167,9 @@ Returns chain integrity report.
 
 Returns Merkle inclusion proof for an entry in a sealed epoch.
 
-### `WS ws://localhost:8000/ws/vps`
+### `WS ws://127.0.0.1:8000/ws/vps`
 
-Live WebSocket stream consumed by the VPS Three.js engine.
+Live WebSocket stream. It needs the token, as `Authorization: Bearer` or as the subprotocol `bearer.b64url.<base64url token>`, and refuses a browser `Origin` that is not loopback.
 
 ---
 
@@ -206,30 +224,46 @@ deterministically. No GPU, no Ollama, no network required.
 # a TLS-enabled peer endpoint; the HTTP API examples above are local API examples,
 # not valid PEER_NODES values.
 
+# Each node binds 127.0.0.1:8000 and is reached only through its TLS endpoint
+# (https://<node>:8443, a proxy on the same host that forwards to 127.0.0.1:8000).
+# Never publish port 8000 itself: every request carries the shared bearer token,
+# which plain HTTP sends across the network in clear.
+# One server process per node and per ledger: a second process on the same
+# LEDGER_PATH, such as a second uvicorn worker, refuses to start.
+# Each node accepts only the Host names it knows: list the names peers use to call it.
+# Without them, the epoch check gets 400 'Host not allowed' and is logged as an error.
+# Multi-node stays restricted to development and test while FM-20 is open.
+# --no-proxy-headers: the access log keeps the address that connected, not one a client claims.
+# Run each node from r5_hardened/IRON_OMEGA_R5, as in step 4.
+export TENIR_ALLOWED_HOSTS=node1
 export PEER_NODES=https://node2:8443,https://node3:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 
 # Node 2
+export TENIR_ALLOWED_HOSTS=node2
 export PEER_NODES=https://node1:8443,https://node3:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 
 # Node 3
+export TENIR_ALLOWED_HOSTS=node3
 export PEER_NODES=https://node1:8443,https://node2:8443
-uvicorn r5_server:app --host 0.0.0.0 --port 8000
+uvicorn r5_server:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 When an epoch (100 entries) is sealed, all nodes automatically broadcast
-the Merkle root to peers. Disagreement triggers a `LedgerIntegrityError`.
+the Merkle root to peers. A disagreement is logged as `CONSENSUS FAILURE`; it does not stop the node or block appends. A peer that refuses the request is logged as an error.
 
 ---
 
 ## Running Tests
 
 ```bash
-python -m pytest tests/test_r5_all.py -v
+# From r5_hardened/IRON_OMEGA_R5, as in step 4, after step 2.
+# `python -m pytest` (not `pytest`) puts this directory on the import path.
+python -m pytest test_r5_all.py -v
 ```
 
-Expected: **56 tests passing**
+Expected: **55 tests passing**
 
 ---
 
