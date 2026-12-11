@@ -123,6 +123,23 @@ def test_declared_bound_reaches_governor_created_hold():
     assert hold.tau_k_source == "test SLA"
 
 
+# -- the HOLD clock applies only to held operations -------------------------
+
+def test_hold_timeout_does_not_expire_an_admission(clock):
+    """CT-R4-004a scope witness. An admitted grant has no τ_K deadline."""
+    gov, budget = _governor(_policy())
+    p = Passage(agent_id="alice", action_type="payment", amount=10.0)
+    result = gov.adjudicate(p, resource_id="budget", amount=10.0, **GOOD)
+    assert result["operation_state"] == OperationState.RESERVED.value
+    clock(2 * TAU)
+    out = gov.dispatch_and_execute(
+        p.idempotency_key, "budget", 10.0, flag_conditions_met=TEST_FLAG_ACK
+    )
+    assert out["dispatched"] is True
+    assert len(gov.provider.calls) == 1
+    assert budget.consumed == 10.0
+
+
 # -- controls: inside the bound nothing changes ----------------------------
 
 def test_resolution_inside_bound_dispatches_once(clock):

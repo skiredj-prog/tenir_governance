@@ -4162,13 +4162,16 @@ class DualKernelGovernor:
                 and not (held_record and held_record.budget_reserved)):
             try:
                 if self.consensus_backend is not None:
-                    with self.registry.settlement_lock(idem_key, require_persistent=True):
-                        current = self.registry.get(idem_key)
-                        reserved_now = bool(
-                            current is not None
-                            and current.state == OperationState.HOLD
-                            and self._reserve_budget(idem_key, resource_id, amount)
-                        )
+                    # resolve_hold already owns this operation's settlement
+                    # lock. Reopening the same OS lock can block indefinitely.
+                    # _reserve_budget also refuses a non-persistent registry.
+                    current = self.registry.get(idem_key)
+                    reserved_now = bool(
+                        self.registry.is_persistent
+                        and current is not None
+                        and current.state == OperationState.HOLD
+                        and self._reserve_budget(idem_key, resource_id, amount)
+                    )
                 else:
                     reserved_now = bool(self._reserve_budget(idem_key, resource_id, amount))
             except Exception:

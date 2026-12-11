@@ -8,6 +8,7 @@ the refusal is ledgered as HARD_VETO (MANDATE_REVALIDATION_FAILED). Checked:
 the acting agent, the delegation in scope, the in-memory budget limit, and the
 composition policy version. `False` restores the 5.7.5 behaviour.
 """
+from contextlib import contextmanager
 from decimal import Decimal
 
 import pytest
@@ -84,6 +85,22 @@ def test_removed_acting_agent_refuses_fail_closed():
     p = _admit(gov)
     del state.agents["alice"]
     _assert_fail_closed(gov, state, p.idempotency_key, "acting agent 'alice' is no longer registered")
+
+
+def test_revocation_is_local_to_the_membrane_that_observed_it():
+    """CT-R3-002 scope witness. No transport connects the two local states."""
+    first, observed = _gov()
+    second, isolated = _gov()
+    local, remote = _admit(first), _admit(second)
+    del observed.agents["alice"]
+    _assert_fail_closed(first, observed, local.idempotency_key, "no longer registered")
+    assert "alice" in isolated.agents
+    out = second.dispatch_and_execute(
+        remote.idempotency_key, "budget", 10.0, flag_conditions_met=ACK
+    )
+    assert out["dispatched"] is True
+    assert len(second.provider.calls) == 1
+    assert isolated.resources["budget"].consumed == 10.0
 
 
 def test_lowered_budget_limit_refuses_fail_closed():
@@ -215,6 +232,53 @@ def test_durable_backend_releases_the_reservation_on_a_withdrawn_agent(tmp_path)
     assert backend.get_state("budget").reserved == Decimal("0")
     assert backend.get_state("budget").committed == Decimal("0")
     assert gov.provider.calls == []
+
+
+def test_visible_revocation_after_evidence_hold_releases_durable_reservation(tmp_path, monkeypatch):
+    """A local removal must still stop the grant acquired at re-adjudication."""
+    path = str(tmp_path / "operations.json")
+    gov, state = _gov(registry=DurableOperationRegistry(path))
+    backend = SingleHostLockBackend(str(tmp_path))
+    backend.register_resource("budget", Decimal("100"))
+    gov.consensus_backend = backend
+    p = Passage(agent_id="alice", action_type="payment", amount=10.0)
+    key = p.idempotency_key
+    held = gov.adjudicate(
+        p, **{**M, "authority": None}, resource_id="budget", amount=10.0
+    )
+    assert held["composed_decision"] == Decision.HOLD.value
+    assert backend.get_state("budget").reserved == 0
+
+    # A second flock on another descriptor for this key can wait forever.
+    # Fail immediately on regression, retaining the real outer file lock.
+    original = gov.registry.settlement_lock
+    locked = set()
+
+    @contextmanager
+    def non_recursive(operation, **kwargs):
+        if operation in locked:
+            pytest.fail("recursive acquisition of the operation settlement lock")
+        with original(operation, **kwargs):
+            locked.add(operation)
+            try:
+                yield
+            finally:
+                locked.remove(operation)
+
+    monkeypatch.setattr(gov.registry, "settlement_lock", non_recursive)
+    resolved = gov.resolve_hold(key, passage=p, **M, resource_id="budget", amount=10.0)
+    assert resolved["operation_state"] == OperationState.RESERVED.value, resolved
+    assert backend.get_state("budget").reserved == Decimal("10")
+
+    del state.agents["alice"]
+    out = gov.dispatch_and_execute(key, "budget", 10.0, flag_conditions_met=ACK)
+    assert out["dispatched"] is False and out["mandate_revalidation_failed"]
+    assert out["execution_record"] == "CONFIRMED_NONEXECUTION"
+    assert gov.provider.calls == []
+    record = DurableOperationRegistry(path).get(key)
+    assert record.state == OperationState.FAILED and not record.budget_reserved
+    budget = SingleHostLockBackend(str(tmp_path)).get_state("budget")
+    assert budget.reserved == budget.committed == 0
 
 
 def test_durable_backend_limit_is_not_read_at_dispatch(tmp_path):

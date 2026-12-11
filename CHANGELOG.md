@@ -2,6 +2,16 @@
 
 ## [5.7.7] — unreleased candidate, not published
 
+The [three exclusions for the default governor](docs/5.7.7-scope.md) cover
+authorization expiry, independently signed decision receipts and a bound on
+revocation propagation. All three remain implementation gaps for REG. The
+local tests document where each guarantee ends.
+
+When fresh evidence resolves a HOLD against a durable budget, the governor
+now uses the settlement lock already held by `resolve_hold`. Opening the
+same lock twice could block the reservation and prevent subsequent mandate
+revalidation. The durable path still requires a persistent registry.
+
 Candidate prepared on 2026-11-23 on `1881c90` (v5.7.6) and replayed on 2026-11-24 onto `940864d`, main after the merge of PR #144 (`.zenodo.json`), which leaves the candidate's own delta unchanged; prepared for conditions (b) and (c) of the HOLD on the REG qualification of 5.7.6, then for the author's decision of 2026-11-23 00:52 UTC (rule A). Not merged, not tagged, not published: each of those steps is a separate release decision on a precise SHA, and the independent review comes first. The source declares `5.7.7`, the version the author set as target, so that no build of this branch presents itself as 5.7.6; until the release decision, 5.7.7 names this candidate, not a published release. The rule it implements is a normative orientation pending ratification of the amended RFC-2 v0.2, not a ratified text. It changes no result published for 5.7.6, which stays published and unchanged.
 
 **This candidate changes documented behaviour.** A 5.7.6 caller runs unchanged, but some of its requests get a different decision: read "Upgrading from 5.7.6".

@@ -42,6 +42,22 @@ def test_empty_ledger_verifies_both_ways():
     assert ledger.verified_count == 0
 
 
+def test_consistent_ledger_copy_cannot_authenticate_a_disposition():
+    """CT-R4-007 scope witness. Hashes alone cannot identify an issuer."""
+    original = HashChainedLedger()
+    original.append("composed", "HOLD", "missing evidence", passage_id="p1")
+    assert original.verify_chain()
+    other = copy.deepcopy(original)
+    entry = other.entries[0]
+    entry.decision = "PASS"
+    assert not other.verify_chain()
+    entry.chain_hash = HashChainedLedger._entry_hash(entry)
+    assert entry.chain_hash != original.entries[0].chain_hash
+    assert other.verify_chain()
+    assert original.entries[0].decision == "HOLD"
+    assert original.verify_chain()
+
+
 def test_incremental_covers_the_new_entries_and_agrees_with_the_full_check():
     ledger = _ledger(5)
     assert ledger.verified_count == 0
