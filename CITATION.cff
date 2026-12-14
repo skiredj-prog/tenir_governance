@@ -6,11 +6,16 @@ abstract: >
   TENIR-Gov is an open-source governance middleware positioned between
   decision-producing AI agents and downstream execution environments.
   Organized as a two-tier architecture (tenir-kernel + tenir_governance),
-  it combines neuro-symbolic intent validation, graph-based policy evaluation,
-  deterministic admissibility computation (S = K / (P × V + ε)), and
-  cryptographically verifiable Merkle-based audit logging to provide
+  it combines deterministic admissibility computation (S = K / (P × V + ε)),
+  policy evaluation and a hash-chained decision ledger to provide
   model-independent governance for AI-enabled operational systems.
-  The 5.7.7 release builds on the published 5.7.6 release, continuing the
+  Neuro-symbolic intent validation, graph-based policy evaluation and
+  Merkle structures with inclusion proofs belong to the R5 server in the
+  repository, which is not part of the published distribution.
+  At the time of writing, 5.7.7 is an unpublished candidate: it has no PyPI
+  release, no tag and no version DOI, and the DOI below identifies the version
+  series, not this source line. Cite it by its commit. The 5.7.7 source line
+  builds on the published 5.7.6 release, continuing the
   fail-closed hardening of the single-host pilot line: the composition client
   requires a declared τ_K, an absent mandatory measure holds unless a
   conclusive veto governs, a measure outside the kernel's declared domain is
@@ -18,6 +23,7 @@ abstract: >
   full under the quarantine gate before every dispatch claim in this process.
   Raft remains restricted to development/test loopback nodes while FM-20 is
   open.
+# 5.7.7 is the version the source declares; it is not a published release.
 version: "5.7.7"
 license: Apache-2.0
 repository-code: "https://github.com/skiredj-prog/tenir_governance"
