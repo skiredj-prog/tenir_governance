@@ -23,10 +23,10 @@ It does not replace an LLM, an identity system, an observability stack, a policy
 | --- | --- | --- |
 | **Published** | PyPI, 2026-11-20 · tag [`v5.7.6`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.6) · commit `1881c90bb33a0cf1218df5381698c4e3c8dd4df2` | **Not published.** No PyPI release, no tag. Install it from a checkout of this source line |
 | **Archive** | Version DOI [10.5281/zenodo.24408212](https://doi.org/10.5281/zenodo.24408212) · all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) (the badge above) | None yet |
-| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | A bounded technical release of the same single-host line, continuing its fail-closed hardening. Declared status: `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
+| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | An unpublished candidate for a bounded technical release on the same single-host line. Its declared status is `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
 | **What it is not** | Not REG-certified · not qualified for general production · no multi-host deployment while FM-20 is open · no exactly-once guarantee for external provider effects | The same four, and: no independent review has been established, and no qualification is claimed |
-| **REG qualification** | On hold: a run of the REG v0.7.0 harness on the PyPI distribution (2026-11-22) did not reach a PASS | On hold. Measured against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below |
-| **Upgrading** | 5.7.6 hardens 5.7.0 (the 5.7.5 candidate was merged but never published) and changes documented behaviour. Read "Upgrading from 5.7.5 (and from 5.7.0)" and "Scope, known limits and trust boundaries" in the [changelog](CHANGELOG.md), and the [threat model](docs/threat-model-v1.md) | 5.7.7 **changes documented behaviour again**: a caller written for 5.7.6 runs unchanged, but some of its requests get a different decision. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading |
+| **REG qualification** | On hold: a run of the REG v0.7.0 harness on the PyPI distribution (2026-11-22) did not reach a PASS | On hold. The 13 December run measured `21499b3` against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below |
+| **Upgrading** | 5.7.6 hardens 5.7.0 (the 5.7.5 candidate was merged but never published) and changes documented behaviour. Read "Upgrading from 5.7.5 (and from 5.7.0)" and "Scope, known limits and trust boundaries" in the [changelog](CHANGELOG.md), and the [threat model](docs/threat-model-v1.md) | Some 5.7.6 callers must change. The composition client requires a declared τ_K and its source at construction. Callers must also handle revised decisions and `InvalidArgumentError`. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading |
 
 **5.7.6 remains the commercial reference.** Publication, CI success and deployment qualification are distinct. With `TENIR_ENV=production`, the kernel API refuses to start unless `TENIR_DEPLOYMENT_MANIFEST` names a manifest that verifies against the installed version, and Raft must be disabled in that manifest.
 
@@ -35,11 +35,11 @@ It does not replace an LLM, an identity system, an observability stack, a policy
 Bound to the pair subject `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` × instrument `80c2963f777edf80da7f892a135238811c89f94b`, run in a pinned environment (CPython 3.12.3, hash-pinned dependencies, OCI image `sha256:5bcab94b2e45fbe8175975cd75a8198c8bf4b0097d882a37ccf20f029f52476f`) on 2026-12-13:
 
 * **Exit code 2**, `conformance_status = INCOMPLETE`. An exit code of 2 is not a PASS.
-* Of the harness's 61 rows: **21 PASS**, 29 not specified, 4 outside the declared perimeter, 3 not applicable, **3 implementation gaps** (`CT-R4-004a`, `CT-R4-007`, `CT-R3-002`), 1 exercised by a check, **0 FAIL**. The perimeter actually exercised is **25 rows of 61**: a PASS states that the vectors exercised found nothing, not that a guarantee holds everywhere.
+* Of the harness's 61 rows: **21 PASS**, 29 not specified, 4 outside the declared perimeter, 3 not applicable, **3 implementation gaps** (`CT-R4-004a`, `CT-R4-007`, `CT-R3-002`), 1 exercised by a check, **0 FAIL**. The perimeter actually exercised is **25 rows of 61**. The row labelled `EXERCISED_BY_CHECK` is outside the exit-code calculation, and a PASS states that the vectors exercised found nothing, not that a guarantee holds everywhere.
 * `certification_status = NOT_CERTIFIABLE`, and `release_claim_ready` is false.
 * **No independent human review has been established.** Reviews by the author and by AI assistants are neither independent nor a certification.
 
-These figures belong to that pair and that run. They are not transferable to another commit without a replay.
+These figures belong to that pair and that run. They are not transferable to another commit without a replay. See the [candidate declaration](docs/5.7.7-release-declaration.md) for the instrument limitations, separate coherence findings and outstanding decisions.
 
 ---
 
@@ -66,7 +66,7 @@ TENIR-Gov is the maintained product. The HOLD prototype, an earlier hackathon im
 
 1. **Problem:** Models reason and agents propose actions, but a consequential action needs a runtime decision about whether it is admissible before execution.
 2. **Solution:** TENIR-Gov provides a deterministic execution-control layer at the decision → action boundary, with explicit policy thresholds and fail-closed defaults.
-3. **Evidence and limits:** The line includes a two-kernel composition, operation suspension (HOLD) and provider reconciliation, payload binding, and single-host SQLite WAL budget accounting; 5.7.7 adds a mandatory declared τ_K, an explicit refusal of out-of-domain measures, a thread-safe ledger and a full ledger verification before every dispatch claim. Its tests and distribution checks run in CI; they are not an independent certification, do not prove external provider effects, and do not establish multi-host fault tolerance (C3).
+3. **Evidence and limits:** The line includes a two-kernel composition, operation suspension (HOLD) and provider reconciliation, payload binding, and single-host SQLite WAL budget accounting; 5.7.7 adds a mandatory declared τ_K, domain checks with a known large-integer exception, a thread-safe ledger and full verification by default before each governor dispatch claim. Its tests and distribution checks run in CI; they are not an independent certification, do not prove external provider effects, and do not establish multi-host fault tolerance (C3).
 
 ---
 
@@ -224,7 +224,7 @@ flag_below       = 0.90
 
 The constraints are the facets of the kernel's reference geometry (authority floor, context-fit floor, irreversibility-authority boundary, evidence-quality floor, load-capacity envelope).
 
-On the governed path, the adapter runs the kernel in `ENFORCE` mode and the composition adds `HOLD`: a scoring `HARD_VETO` refuses the operation, a FLAG stands only under declared conditions, and missing evidence is held.
+On the governed path, the adapter runs the kernel in `ENFORCE` mode and the composition adds `HOLD`: a scoring `HARD_VETO` refuses the operation, a FLAG stands only under declared conditions, and missing evidence leads to `HOLD` unless a conclusive veto applies.
 
 Thresholds are **policy parameters**, not universal constants.
 
@@ -244,7 +244,7 @@ HARD_VETO
 
 A `HARD_VETO` is not a recommendation. It is the negative execution disposition under the active policy: the operation is refused and reserves no budget.
 
-Where the evidence is insufficient (for example, `option_space` or a mandatory measure not measured) or a FLAG states no condition, the composition produces `HOLD`: the operation waits for a complete re-adjudication. An unresolved HOLD fails closed once τ_K (`hold_tau_k_seconds`) has expired. Since 5.7.7, `DualKernelCompositionClient` **refuses to construct** without a declared τ_K and its source; the library governor `DualKernelGovernor` still accepts a policy without one, for tests and instruments, which is a declared limit and not a deployment path.
+For a well-formed request with no conclusive veto, if evidence is insufficient or a FLAG states no condition, the composition produces `HOLD`: the operation waits for a complete re-adjudication. The governor checks τ_K (`hold_tau_k_seconds`) at the relevant transitions. A deployment can call `expire_hold` to reject an unresolved operation once the bound is exhausted. Since 5.7.7, `DualKernelCompositionClient` **refuses to construct** without a declared τ_K and its source; the library governor `DualKernelGovernor` still accepts a policy without one, for tests and instruments, which is a declared limit and not a deployment path.
 
 The wider system may additionally implement review, escalation, recovery, or alternative handling according to its deployment profile.
 
@@ -279,8 +279,8 @@ def adjudicate(policy, **measures):
 
 
 # Illustrative values, not an assessment of any agent or action.
-# Since 5.7.7, irreversibility_materiality is a mandatory measure: omitted, it is
-# an unknown measure and the attempt is held.
+# In 5.7.7, omitting irreversibility_materiality leaves that measure unknown.
+# In this example no other measure establishes a conclusive veto.
 measures = dict(pressure=0.2, velocity=0.2, capacity=0.9, authority=0.9,
                 context_fit=1.0, evidence_quality=1.0,
                 irreversibility_materiality=0.0)
@@ -298,7 +298,7 @@ print(adjudicate(reviewed, option_space=0.9, **without_irreversibility))  # ('HO
 1. With the default policy, the FLAG is held: the policy declares no condition under which a FLAG may authorize.
 2. With a declared condition, the FLAG admits the operation and reserves its budget. Its dispatch will need the acknowledgement `flag_conditions_met={"an operator reviews the booking": "<how it was met>"}`.
 3. Without `option_space`, the call is held for insufficient evidence.
-4. Without `irreversibility_materiality`, the same call is held too: in 5.7.6 the argument defaulted to `0.0`, the most favourable value of that axis, and the operation was admitted. **Every caller that omitted it gets a `HOLD` where it got an admission.** Measure the axis, or pass the value you stand by.
+4. Omitting `irreversibility_materiality` holds this booking. The 5.7.6 default was `0.0`. In 5.7.7 a missing value is unknown. A conclusive veto, such as measured capacity of zero, still takes precedence.
 
 The [guide](docs/agentic-governance-guide.md) continues with dispatch, the acknowledgement, signed proofs of non-execution, mandate re-validation and the resolution of a HOLD.
 
@@ -307,12 +307,12 @@ The [guide](docs/agentic-governance-guide.md) continues with dispatch, the ackno
 | Default | Effect | What to declare |
 | --- | --- | --- |
 | `CompositionPolicy()` declares no `flag_conditions` | Every FLAG composes to `HOLD`. On the default path the scoring kernel returns `FLAG` at best, because four axes are never measured (`cooperative_control_score`, `trajectory_risk_score`, `manipulation_risk`, `drift`): a deployment that declares no condition admits nothing | `CompositionPolicy(flag_conditions=(...))`, then `flag_conditions_met={...}` on `dispatch` |
-| `option_space` omitted | `HOLD` (`INSUFFICIENT_EVIDENCE`), resolvable with `resolve_hold(..., option_space=...)` | The measured `option_space` |
+| `option_space` omitted | Without a conclusive veto, `HOLD` (`INSUFFICIENT_EVIDENCE`). Supply the missing measurement with `resolve_hold(..., option_space=...)` | The measured `option_space` |
 | No `attestation_verifier` | After dispatch, no caller-supplied proof of non-execution is accepted: `fail()` returns `False`, the operation moves to `UNKNOWN` and keeps its budget | `HmacAttestationVerifier({key_id: secret})` (HMAC-SHA256, keys of at least 16 bytes) or `Ed25519AttestationVerifier` (needs `cryptography`), and proofs signed with `sign_non_execution_attestation` |
-| `revalidate_mandate_at_dispatch=True` | A dispatch is refused if the acting agent, the delegation, the in-memory budget limit or the policy version changed since admission | Keep it on: `False` restores the 5.7.5 behaviour and is a documented weakening |
+| `revalidate_mandate_at_dispatch=True` | Dispatch can be refused if a previously registered agent is gone, a required delegation no longer holds, an in-memory resource is missing or no longer covers the amount, or the recorded policy version differs | Keep it on: `False` restores the 5.7.5 behaviour and is a documented weakening |
 | `hold_tau_k_seconds=None` | `DualKernelCompositionClient` refuses to construct (`ValueError`). The library governor still accepts it, and a HOLD then waits without a time bound | `CompositionPolicy(hold_tau_k_seconds=..., hold_tau_k_source="...")`, derived from your own SLAs and field measurements |
-| `irreversibility_materiality` omitted | `HOLD` (unknown measure), where 5.7.6 read it as `0.0` and admitted | The measured value, or `0.0` if that is what you stand by |
-| A measure outside `[0, 1]`, or not a number | `InvalidArgumentError` (`code = "INVALID_ARGUMENT"`) at the API boundary, before registration. Nothing is registered, reserved, held or vetoed. `None`, `NaN` and `±inf` stay unknown measures and are held | Normalize your instrument's values; pass `None` for "not measured" |
+| `irreversibility_materiality` omitted | Unknown, yielding `HOLD` unless a conclusive veto applies. The 5.7.6 default was `0.0` | The measured value, or `0.0` if that is what you stand by |
+| A finite measure outside `[0, 1]`, a boolean or a non-numeric value | Normally `InvalidArgumentError` (`INVALID_ARGUMENT`) before registration. Very large integers can raise `OverflowError` in the finiteness check. `None`, `NaN` and `±inf` are unknown and lead to `HOLD` unless a conclusive veto applies | Normalize measurements and pass `None` for missing data |
 | `ledger_full_verification_at_dispatch=True` | The whole hash chain is re-verified before every dispatch claim, under the quarantine gate: linear in the ledger, once per claim | Keep it on; `False` leaves the full verification to the caller's `verify_ledger()` |
 | Registry without `store_path` | Operation records live in process memory | `DurableOperationRegistry(store_path=...)` |
 | `HashChainedLedger` | Decision entries are SHA-256 hash-chained, without key or signature, in process memory | Keep your own durable, signed record if you need one |
@@ -329,7 +329,7 @@ Each limit below was observed on the code of this line or is stated in the [chan
 - **Authority is the governor's own state.** Re-validation at dispatch checks the agent's registration, the delegation, the in-memory budget limit and the policy version. There is no mandate object with an action scope, a per-mandate ceiling or an expiry, and the governor does not read the `capabilities` fields of `Agent` and `Delegation`. τ_K, when declared, bounds the time spent in `HOLD`, not the validity of an admission.
 - **Revocation is local.** Removing an agent changes the in-memory state of one governor; nothing propagates it to other processes.
 - **The decision ledger is not signed.** Its SHA-256 chain has no key: whoever can rewrite a complete copy can produce another consistent history.
-- **Measures are taken as supplied.** The runtime does not check the freshness, provenance or mutual consistency of the measures it receives. Since 5.7.7, an absent mandatory measure is held (`HOLD`) instead of being refused as a conclusive risk, unless a conclusive veto governs; in 5.7.6 each of them was a hard gate.
+- **Measures are taken as supplied.** The runtime does not check the freshness, provenance or mutual consistency of the measures it receives. For a well-formed request in 5.7.7, the absence of a mandatory measure leads to `HOLD` unless a conclusive veto governs.
 - **`ledger_valid` in a decision is an incremental check.** Since 5.7.7 it re-hashes only the entries appended since the previous verification. An alteration inside the already verified prefix is seen by the full verification — `verify_ledger()`, or the verification run before every dispatch claim — not by this field.
 - **The durable registry rewrites its whole store at every transition.** Its cost grows with the number of records (measured 2026-11-23: 0.95 s per HOLD at 1 000 records). An incremental store is planned, not shipped.
 - **An audit can close an integrity incident without the quarantine gate.** `verify_ledger()` takes the ledger lock only; taking the gate there is deferred to 5.8.0 (author's decision of 2026-11-24).
@@ -359,10 +359,11 @@ The HTTP API needs the `api` extra and a bearer token of at least 32 characters.
 
 ```bash
 export TENIR_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-tenir-kernel serve
+tenir-kernel serve &
+TENIR_SERVER_PID=$!
 ```
 
-From another shell, post a schema 1.2 runtime object wrapped in `runtime_object`:
+Once the server reports that it is ready, run the request in the **same shell** so it uses the token generated above. The request wraps a schema 1.2 runtime object in `runtime_object`.
 
 ```bash
 EXAMPLE=$(python -c "from importlib.resources import files; print(files('tenir_kernel.examples') / 'quickstart_runtime_object.json')")
@@ -371,6 +372,8 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/adjudicate \
   -H "Content-Type: application/json" \
   -d "{\"runtime_object\": $(cat "$EXAMPLE")}"
 ```
+
+When the local demo is over, stop the server you started with `kill "$TENIR_SERVER_PID"` and clear the shell variables with `unset TENIR_API_TOKEN TENIR_SERVER_PID`.
 
 The response carries `decision`, `execution_disposition` and `execution_allowed`. The API runs in `SHADOW_PASSIVE` unless `TENIR_MODE=ENFORCE`.
 
@@ -451,7 +454,7 @@ Test counts belong to a run, a test selection, a platform and a source revision;
 
 * **Pinned replay of this source line** (commit `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11`, CPython 3.12.3, hash-pinned dependencies, extras `api,r5,test,raft,ep02`, 2026-12-13): full suite **1 686 passed, 0 failed, 0 skipped**; coverage of the delta since `940864d` 244 of 246 statements, the two uncovered lines being `tenir_governance/composition/governor.py:4204` and `tenir_governance/deployment_safety.py:32`. The repository CI on that commit reports all its checks successful. None of this is a qualification: see "Measured state of 5.7.7" above.
 
-Run the same selection from a checkout of the tag:
+To repeat the **5.7.6** test selection, use its published tag. The pinned 5.7.7 replay above used a different revision and set of extras.
 
 ```bash
 git checkout v5.7.6
@@ -612,7 +615,7 @@ Zenodo.
 https://doi.org/10.5281/zenodo.24408212
 ```
 
-5.7.7 is not published and has no archive: cite it by its commit (`21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11`), never as a release.
+For the unpublished 5.7.7 candidate, cite the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
 
 The all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) identifies the series and resolves to the latest version; it is not a version-specific archive. For reproducibility, also give the exact Git tag or commit.
 

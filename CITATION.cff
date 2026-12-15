@@ -18,9 +18,10 @@ abstract: >
   builds on the published 5.7.6 release, continuing the
   fail-closed hardening of the single-host pilot line: the composition client
   requires a declared τ_K, an absent mandatory measure holds unless a
-  conclusive veto governs, a measure outside the kernel's declared domain is
-  rejected explicitly, and the decision ledger is thread-safe and verified in
-  full under the quarantine gate before every dispatch claim in this process.
+  conclusive veto governs, and the governor checks each measurement against
+  its declared domain. Very large integers may raise OverflowError during
+  validation. The thread-safe decision ledger is verified in full by default
+  under the quarantine gate before each governor dispatch claim in this process.
   Raft remains restricted to development/test loopback nodes while FM-20 is
   open.
 # 5.7.7 is the version the source declares; it is not a published release.
