@@ -12,15 +12,19 @@ abstract: >
   Neuro-symbolic intent validation, graph-based policy evaluation and
   Merkle structures with inclusion proofs belong to the R5 server in the
   repository, which is not part of the published distribution.
-  At the time of writing, 5.7.7 is an unpublished candidate: it has no PyPI
-  release, no tag and no version DOI, and the DOI below identifies the version
-  series, not this source line. Cite it by its commit. The 5.7.7 source line
+  The 5.7.7 source line is merged into the repository's main branch; at the
+  time of writing it has no tag, no distributed package and no version DOI,
+  and the DOI below identifies the version series, not this source line.
+  Cite the version DOI of a published release when one exists, otherwise the
+  exact commit measured. The 5.7.7 source line
   builds on the published 5.7.6 release, continuing the
   fail-closed hardening of the single-host pilot line: the composition client
   requires a declared τ_K, an absent mandatory measure holds unless a
   conclusive veto governs, and the governor checks each measurement against
   its declared domain. Very large integers may raise OverflowError during
-  validation. The thread-safe decision ledger is verified in full by default
+  validation. In the decision ledger, appending and verifying run under one
+  lock; its public entries list is not protected, so a direct write to that
+  list still forks the chain. The ledger is verified in full by default
   under the quarantine gate before each governor dispatch claim in this process.
   Raft remains restricted to development/test loopback nodes while FM-20 is
   open.

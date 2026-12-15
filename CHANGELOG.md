@@ -1,6 +1,6 @@
 # Changelog
 
-## [5.7.7] — unreleased candidate, not published
+## [5.7.7] — 2026-12-15 — Single-host technical release with bounded guarantees, not REG-qualified
 
 The [three exclusions for the default governor](docs/5.7.7-scope.md) cover
 authorization expiry, independently signed decision receipts and a bound on
@@ -12,7 +12,7 @@ now uses the settlement lock already held by `resolve_hold`. Opening the
 same lock twice could block the reservation and prevent subsequent mandate
 revalidation. The durable path still requires a persistent registry.
 
-Candidate prepared on 2026-11-23 on `1881c90` (v5.7.6) and replayed on 2026-11-24 onto `940864d`, main after the merge of PR #144 (`.zenodo.json`), which leaves the candidate's own delta unchanged; prepared for conditions (b) and (c) of the HOLD on the REG qualification of 5.7.6, then for the author's decision of 2026-11-23 00:52 UTC (rule A). Not merged, not tagged, not published: each of those steps is a separate release decision on a precise SHA, and the independent review comes first. The source declares `5.7.7`, the version the author set as target, so that no build of this branch presents itself as 5.7.6; until the release decision, 5.7.7 names this candidate, not a published release. The rule it implements is a normative orientation pending ratification of the amended RFC-2 v0.2, not a ratified text. It changes no result published for 5.7.6, which stays published and unchanged.
+Candidate prepared on 2026-11-23 on `1881c90` (v5.7.6) and replayed on 2026-11-24 onto `940864d`, main after the merge of PR #144 (`.zenodo.json`), which leaves the candidate's own delta unchanged; prepared for conditions (b) and (c) of the HOLD on the REG qualification of 5.7.6, then for the author's decision of 2026-11-23 00:52 UTC (rule A). Merged into `main` on 2026-12-15 as `3963a965eb126054749759ad17db36a773f6551b`, the merge commit of PR #146 whose second parent is `f42cefe51638f71422a10b29125030a8475db36f`; the tag and the distribution of a package are separate release decisions, each taken on a precise SHA. The source declares `5.7.7`, the version the author set as target, so that no build of this line presents itself as 5.7.6. **No independent review of this line has been established** (the derogation of 2026-12-13 is recorded in `docs/5.7.7-release-declaration.md`): this entry documents a technical release with bounded guarantees, and the REG qualification of 5.7.7 stays open, as does the status returned by the REG instrument, `INCOMPLETE` / `NOT_CERTIFIABLE`. The rule it implements is a normative orientation pending ratification of the amended RFC-2 v0.2, not a ratified text. It changes no result published for 5.7.6, which stays published and unchanged.
 
 **This candidate changes documented behaviour.** Some 5.7.6 callers must adapt before use. The SDK composition client rejects policies without a declared τ_K and its source. Review “Upgrading from 5.7.6” for changes to decisions and error handling.
 
@@ -98,7 +98,7 @@ Every result quoted for this candidate was obtained locally, in one process, on 
 
 Not exercised by any test of this candidate: a `MissionInvariant` added to the membrane (only `tests/test_objects.py` tests the object on its own; measured on 2026-11-24, its predicate receives only `agents`, `resources` and `quarantine`), and the `option_space` alert floor of `ScoringKernelAdapter` (≤ 0.35, `FLAG`). Its block floor (≤ 0.20) is exercised only next to a missing or non-finite measure.
 
-### Addendum on 5.7.6, dated 2026-11-23 (not published: its publication waits for the independent review)
+### Addendum on 5.7.6, dated 2026-11-23 (its own publication awaits the independent review)
 
 This addendum is appended; the 5.7.6 entry below and the evidence of that release are left as published. The 5.7.6 entry says that the reg-conformance harness had not been re-run on that code. It was run on the distribution on 2026-11-22, and the release controller decided, on `1881c90` only:
 

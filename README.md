@@ -21,9 +21,9 @@ It does not replace an LLM, an identity system, an observability stack, a policy
 
 | | 5.7.6 | 5.7.7 (this source line) |
 | --- | --- | --- |
-| **Published** | PyPI, 2026-11-20 · tag [`v5.7.6`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.6) · commit `1881c90bb33a0cf1218df5381698c4e3c8dd4df2` | **Not published.** No PyPI release, no tag. Install it from a checkout of this source line |
+| **Published** | PyPI, 2026-11-20 · tag [`v5.7.6`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.6) · commit `1881c90bb33a0cf1218df5381698c4e3c8dd4df2` | **Not published.** Merged into `main` on 2026-12-15 as `3963a965eb126054749759ad17db36a773f6551b`; no PyPI release, no tag, no version DOI. Install it from a checkout of this source line |
 | **Archive** | Version DOI [10.5281/zenodo.24408212](https://doi.org/10.5281/zenodo.24408212) · all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) (the badge above) | None yet |
-| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | An unpublished candidate for a bounded technical release on the same single-host line. Its declared status is `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
+| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | A bounded technical release on the same single-host line, merged and not published. Its declared status is `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
 | **What it is not** | Not REG-certified · not qualified for general production · no multi-host deployment while FM-20 is open · no exactly-once guarantee for external provider effects | The same four, and: no independent review has been established, and no qualification is claimed |
 | **REG qualification** | On hold: a run of the REG v0.7.0 harness on the PyPI distribution (2026-11-22) did not reach a PASS | On hold. The 13 December run measured `21499b3` against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below |
 | **Upgrading** | 5.7.6 hardens 5.7.0 (the 5.7.5 candidate was merged but never published) and changes documented behaviour. Read "Upgrading from 5.7.5 (and from 5.7.0)" and "Scope, known limits and trust boundaries" in the [changelog](CHANGELOG.md), and the [threat model](docs/threat-model-v1.md) | Some 5.7.6 callers must change. The composition client requires a declared τ_K and its source at construction. Callers must also handle revised decisions and `InvalidArgumentError`. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading |
@@ -39,7 +39,7 @@ Bound to the pair subject `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` × instrume
 * `certification_status = NOT_CERTIFIABLE`, and `release_claim_ready` is false.
 * **No independent human review has been established.** Reviews by the author and by AI assistants are neither independent nor a certification.
 
-These figures belong to that pair and that run. They are not transferable to another commit without a replay. See the [candidate declaration](docs/5.7.7-release-declaration.md) for the instrument limitations, separate coherence findings and outstanding decisions.
+These figures belong to that pair and that run. They are not transferable to another commit without a replay. See the [release declaration](docs/5.7.7-release-declaration.md) for the instrument limitations, separate coherence findings and outstanding decisions.
 
 ---
 
@@ -615,7 +615,7 @@ Zenodo.
 https://doi.org/10.5281/zenodo.24408212
 ```
 
-For the unpublished 5.7.7 candidate, cite the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
+While 5.7.7 is not published, cite the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
 
 The all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) identifies the series and resolves to the latest version; it is not a version-specific archive. For reproducibility, also give the exact Git tag or commit.
 
