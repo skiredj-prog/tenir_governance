@@ -2,7 +2,7 @@
 
 > **It decides whether what AI wants to do is allowed to become real.**
 
-**TENIR-Gov** is an Execution Control Plane for agentic AI. It governs the transition from machine-generated decision or intent to consequential execution — deterministically, at runtime, with cryptographically verifiable decision records.
+**TENIR-Gov** is an Execution Control Plane for agentic AI. It governs the transition from a machine-generated decision or intent to a consequential execution: deterministically, at runtime, with a hash-chained record of each decision.
 
 TENIR-Gov occupies one precise layer: the **runtime boundary between decision and action**.
 
@@ -15,21 +15,58 @@ It does not replace an LLM, an identity system, an observability stack, a policy
 [![Governance CI](https://github.com/skiredj-prog/tenir_governance/actions/workflows/tenir-ci.yml/badge.svg)](https://github.com/skiredj-prog/tenir_governance/actions/workflows/tenir-ci.yml)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.21264802.svg)](https://doi.org/10.5281/zenodo.21264802)
 
-> **v5.7.6 deployment boundary:** 5.7.6 is the single-host pilot line. It hardens 5.7.0 (GitHub release `v5.7.0`, `47ef67e3efc5f3008896a7d88bebf929fa0a98f0`, on PyPI since 2026-10-24; the 5.7.5 candidate was merged but not published) and changes documented behaviour: read "Upgrading from 5.7.5" and "Upgrading from 5.7.0", then "Scope, known limits and trust boundaries", in the [changelog](CHANGELOG.md). Deployment is bounded to a single host and requires a verified production manifest and durable registry configuration. Production multi-host Raft is blocked while FM-20 remains open; no C3 cross-host fault tolerance or exactly-once external provider effect is claimed. Publication, CI success, and deployment qualification are distinct. The Zenodo series DOI is not a version-specific archive. See [threat model](docs/threat-model-v1.md).
+---
+
+## Release status
+
+| | 5.7.6 | 5.7.7 (this source line) |
+| --- | --- | --- |
+| **Published** | PyPI, 2026-11-20 · tag [`v5.7.6`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.6) · commit `1881c90bb33a0cf1218df5381698c4e3c8dd4df2` | **Not published.** No PyPI release, no tag. Install it from a checkout of this source line |
+| **Archive** | Version DOI [10.5281/zenodo.24408212](https://doi.org/10.5281/zenodo.24408212) · all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) (the badge above) | None yet |
+| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | An unpublished candidate for a bounded technical release on the same single-host line. Its declared status is `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
+| **What it is not** | Not REG-certified · not qualified for general production · no multi-host deployment while FM-20 is open · no exactly-once guarantee for external provider effects | The same four, and: no independent review has been established, and no qualification is claimed |
+| **REG qualification** | On hold: a run of the REG v0.7.0 harness on the PyPI distribution (2026-11-22) did not reach a PASS | On hold. The 13 December run measured `21499b3` against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below |
+| **Upgrading** | 5.7.6 hardens 5.7.0 (the 5.7.5 candidate was merged but never published) and changes documented behaviour. Read "Upgrading from 5.7.5 (and from 5.7.0)" and "Scope, known limits and trust boundaries" in the [changelog](CHANGELOG.md), and the [threat model](docs/threat-model-v1.md) | Some 5.7.6 callers must change. The composition client requires a declared τ_K and its source at construction. Callers must also handle revised decisions and `InvalidArgumentError`. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading |
+
+**5.7.6 remains the commercial reference.** Publication, CI success and deployment qualification are distinct. With `TENIR_ENV=production`, the kernel API refuses to start unless `TENIR_DEPLOYMENT_MANIFEST` names a manifest that verifies against the installed version, and Raft must be disabled in that manifest.
+
+### Measured state of 5.7.7
+
+Bound to the pair subject `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` × instrument `80c2963f777edf80da7f892a135238811c89f94b`, run in a pinned environment (CPython 3.12.3, hash-pinned dependencies, OCI image `sha256:5bcab94b2e45fbe8175975cd75a8198c8bf4b0097d882a37ccf20f029f52476f`) on 2026-12-13:
+
+* **Exit code 2**, `conformance_status = INCOMPLETE`. An exit code of 2 is not a PASS.
+* Of the harness's 61 rows: **21 PASS**, 29 not specified, 4 outside the declared perimeter, 3 not applicable, **3 implementation gaps** (`CT-R4-004a`, `CT-R4-007`, `CT-R3-002`), 1 exercised by a check, **0 FAIL**. The perimeter actually exercised is **25 rows of 61**. The row labelled `EXERCISED_BY_CHECK` is outside the exit-code calculation, and a PASS states that the vectors exercised found nothing, not that a guarantee holds everywhere.
+* `certification_status = NOT_CERTIFIABLE`, and `release_claim_ready` is false.
+* **No independent human review has been established.** Reviews by the author and by AI assistants are neither independent nor a certification.
+
+These figures belong to that pair and that run. They are not transferable to another commit without a replay. See the [candidate declaration](docs/5.7.7-release-declaration.md) for the instrument limitations, separate coherence findings and outstanding decisions.
 
 ---
 
-## Start developing
+## Try it in five minutes
 
-The [developer quickstart](docs/GETTING_STARTED.md) runs a synthetic lost-response scenario against TENIR-Gov. It ships with 5.7.6 (`tenir_governance/quickstart.py`, present since the unpublished 5.7.5 candidate); the 5.7.0 wheel predates it.
+Python 3.10 or later. The walkthrough needs no model, network access, account or provider credentials.
 
-TENIR-Gov is the maintained product. The HOLD prototype owns its historical hackathon results. REG defines the specification and qualification framework. See the [product and claims policy](docs/PRODUCT_IDENTITY.md) and [migration inventory](docs/HOLD_MIGRATION.md).
+```bash
+python -m pip install tenir-governance==5.7.6
+python -m tenir_governance.quickstart preflight
+python -m tenir_governance.quickstart run --output booking-demo
+python -m tenir_governance.quickstart verify booking-demo
+```
+
+5.7.6 is the published version. To run the same walkthrough on this source line, install it from a checkout instead (`python -m pip install -e .`); `preflight` then reports `TENIR-Gov 5.7.7`.
+
+The walkthrough books a synthetic hotel room and loses the provider's reply. TENIR-Gov keeps the operation `UNKNOWN`, refuses a second dispatch, then finds the original receipt through a status lookup and resolves the operation as `CONFIRMED`: one dispatch, one synthetic booking. Run it again with `--keep-unknown` and a new output directory to see the operation stay `UNKNOWN` when no receipt can be found. The evidence files are unsigned and synthetic; `verify` checks their local consistency only.
+
+Next steps: the [developer quickstart](docs/GETTING_STARTED.md), then the [agentic governance guide](docs/agentic-governance-guide.md), whose examples run as tests (`tests/test_guide_examples.py`).
+
+TENIR-Gov is the maintained product. The HOLD prototype, an earlier hackathon implementation, keeps its own results. REG is the separate specification and qualification framework. See the [product and claims policy](docs/PRODUCT_IDENTITY.md) and the [migration inventory](docs/HOLD_MIGRATION.md).
 
 ## Three-Sentence Pitch
 
-1. **Problem:** Models reason and agents propose actions — but a consequential action needs a runtime decision about whether it is admissible before execution.
+1. **Problem:** Models reason and agents propose actions, but a consequential action needs a runtime decision about whether it is admissible before execution.
 2. **Solution:** TENIR-Gov provides a deterministic execution-control layer at the decision → action boundary, with explicit policy thresholds and fail-closed defaults.
-3. **Evidence and limits:** The 5.7.6 source line includes a two-kernel composition, operation suspension and provider reconciliation, payload binding, and single-host SQLite WAL budget accounting. The CI checks tests and Python distributions; those checks do not constitute independent certification, prove external provider effects, or establish multi-host fault tolerance (C3).
+3. **Evidence and limits:** The line includes a two-kernel composition, operation suspension (HOLD) and provider reconciliation, payload binding, and single-host SQLite WAL budget accounting; 5.7.7 adds a mandatory declared τ_K, domain checks with a known large-integer exception, a thread-safe ledger and full verification by default before each governor dispatch claim. Its tests and distribution checks run in CI; they are not an independent certification, do not prove external provider effects, and do not establish multi-host fault tolerance (C3).
 
 ---
 
@@ -59,7 +96,7 @@ The promise describes the operational property without implying that TENIR-Gov r
 | A deterministic admissibility evaluator                  | An LLM or autonomous reasoning engine               |
 | A policy-driven execution gate                           | A prompt filter                                     |
 | A model-independent control surface                      | A model-evaluation benchmark                        |
-| A cryptographically auditable decision layer             | A replacement for IAM or API security               |
+| A decision layer with a hash-chained audit trail         | A replacement for IAM or API security               |
 | A complement to existing governance and security systems | A replacement for observability or drift monitoring |
 | Independently deployable as a lightweight kernel         | A requirement to adopt the complete TENIR stack     |
 
@@ -69,11 +106,7 @@ The promise describes the operational property without implying that TENIR-Gov r
 
 Agentic AI introduces a distinction between **producing a decision** and **executing that decision**.
 
-Current governance guidance increasingly emphasizes runtime boundaries, constrained autonomy, technical controls, and meaningful accountability.
-
-Gartner has highlighted the gap between written governance policies and runtime controls capable of constraining autonomous actions at machine speed. Its 2026 research also recommends embedding enterprise rules, approvals, escalation paths, and other constraints into agent design and runtime controls.
-
-Singapore's IMDA Model AI Governance Framework for Agentic AI, updated in May 2026, similarly emphasizes bounding agent powers, meaningful human accountability, and technical controls throughout the agent lifecycle.
+Current governance guidance increasingly emphasizes runtime boundaries, constrained autonomy, technical controls, and meaningful accountability. For example, Singapore's IMDA [Model AI Governance Framework for Agentic AI](https://www.imda.gov.sg/resources/press-releases-factsheets-and-speeches/factsheets/2026/updated-model-ai-governance-framework-for-agentic-ai), updated on 20 May 2026, addresses assessing and bounding the risks of agents, meaningful human accountability, and technical controls across the agent lifecycle.
 
 TENIR-Gov addresses one implementation layer within that broader landscape:
 
@@ -99,14 +132,14 @@ TENIR-Gov has one deterministic Core with additional control and analysis capabi
    ┌─────────┼─────────┐              ┌────────┼─────────┐
    │         │         │              │        │         │
    ▼         ▼         ▼              ▼        ▼         ▼
-Policy    Admissibility   Merkle     NSL      VPS       EVP
-Engine     Decision       Ledger    Policy  Forensics  Analytics
+Policy    Admissibility  Hash-chained  NSL      VPS       EVP
+Engine     Decision       Ledger     Policy  Forensics  Analytics
+   │                                        (R5 only)
+   ▼
+PASS / FLAG / HOLD / HARD_VETO
    │
    ▼
-PASS / FLAG / HARD_VETO
-   │
-   ▼
-Execution Gateway
+Dispatch gate
    │
    ▼
 Consequential Action
@@ -118,19 +151,13 @@ The Core provides:
 
 * deterministic policy evaluation;
 * admissibility scoring;
-* `PASS / FLAG / HARD_VETO` outcomes;
+* `PASS / FLAG / HARD_VETO` scoring outcomes, and `HOLD` from the composition;
 * configurable thresholds;
 * execution-gating semantics;
-* append-only cryptographic decision records; and
+* append-only, hash-chained decision records (unsigned, kept in process memory); and
 * API access.
 
-The lightweight implementation is located under:
-
-```text
-tenir-kernel/
-```
-
-The kernel is designed to remain independently deployable from the broader middleware surface.
+The lightweight kernel is the `tenir_kernel` Python package, shipped in the PyPI distribution with the `tenir-kernel` command. It is designed to remain independently deployable from the broader middleware surface.
 
 ## Modules
 
@@ -144,11 +171,22 @@ In particular:
 
 This separation prevents downstream valuation or analytics signals from becoming an implicit control input to the execution decision.
 
+## Which path you are using
+
+| Path | Entry point | In the PyPI package | Default behaviour | Governed-path controls apply |
+| --- | --- | --- | --- | --- |
+| **Governed execution** | `DualKernelGovernor`, `DualKernelCompositionClient` | Yes | `FLAG` at best on the default path; a FLAG is held unless the policy declares its conditions | Yes: FLAG conditions, `option_space`, signed proofs of non-execution, mandate re-validation, full ledger verification at the dispatch claim |
+| **Monitoring client** | `TENIRGovernanceClient` with `PolicyEngine` | Yes | `SHADOW_PASSIVE`: reports, never blocks; favourable defaults when inputs are missing | No |
+| **Kernel CLI and API** | `tenir-kernel`, `tenir_kernel.api` | Yes | `SHADOW_PASSIVE` unless `ENFORCE` is selected; the API needs a bearer token of at least 32 characters | No (scoring only) |
+| **R4 and R5 runtimes, legacy kernel archive** | `r4/`, `r5_hardened/`, `r5_wired/`, `tenir-kernel.zip` | No (repository only) | Historical and experimental | No |
+
+Name the path, the version and the source revision when you report a behaviour: the three shipped paths do not give the same answer to the same inputs.
+
 ---
 
 # Core Decision Model
 
-The v5.3.0 kernel uses:
+The scoring kernel computes:
 
 ```text
 S = K / (P × V + ε)
@@ -160,29 +198,33 @@ Where:
 | ------ | ----------------------------------------------- |
 | `K`    | Current system capacity                         |
 | `P`    | Action pressure                                 |
-| `V`    | Action volatility / consequence exposure        |
-| `ε`    | Stability floor; canonical value: `1e-6` |
+| `V`    | Action velocity (`velocity` in the API): volatility or consequence exposure |
+| `ε`    | Stability floor; canonical value: `1e-6`        |
 | `S`    | Calculated admissibility score                  |
 
-The formula is an implementation construct of the v5.3.0 policy model. It should not be interpreted as a universal measure of safety, risk, or organizational capacity.
+The formula is an implementation construct of the policy model. It should not be interpreted as a universal measure of safety, risk, or organizational capacity.
 
 ### Kernel verdicts
 
-For the demonstrator policy profile:
+With the default kernel policy (`tenir_kernel.KernelPolicy`):
 
-| Condition                          | Kernel verdict | Full middleware disposition |
-| ---------------------------------- | -------------- | --------------------------- |
-| `S ≥ flag_below`                   | `PASS`         | `allow`                     |
-| `hard_veto_below ≤ S < flag_below` | `FLAG`         | `allow_with_alert`          |
-| `S < hard_veto_below`              | `HARD_VETO`    | `block`                     |
+| Condition                                              | Kernel verdict | Disposition in `ENFORCE` | Disposition in `SHADOW_PASSIVE` (default) |
+| ------------------------------------------------------ | -------------- | ------------------------ | ----------------------------------------- |
+| `S ≥ flag_below` and no constraint violated            | `PASS`         | `allow`                  | `allow`                                   |
+| `hard_veto_below < S < flag_below`, or a soft constraint violated | `FLAG` | `allow_with_alert`  | `allow_with_alert`                        |
+| `S ≤ hard_veto_below`, or a hard constraint violated   | `HARD_VETO`    | `block`                  | `allow_with_intended_block`               |
 
-Default demonstrator thresholds:
+Default thresholds of `tenir_kernel.KernelPolicy`:
 
 ```text
 epsilon          = 1e-6
-hard_veto_below  = 0.5
-flag_below       = 1.2
+hard_veto_below  = 0.75
+flag_below       = 0.90
 ```
+
+The constraints are the facets of the kernel's reference geometry (authority floor, context-fit floor, irreversibility-authority boundary, evidence-quality floor, load-capacity envelope).
+
+On the governed path, the adapter runs the kernel in `ENFORCE` mode and the composition adds `HOLD`: a scoring `HARD_VETO` refuses the operation, a FLAG stands only under declared conditions, and missing evidence leads to `HOLD` unless a conclusive veto applies.
 
 Thresholds are **policy parameters**, not universal constants.
 
@@ -192,71 +234,155 @@ Institutional deployments should calibrate them against their declared operating
 
 # Fail-Closed Semantics
 
-v5.3.0 is designed around a fail-closed control posture at the kernel decision boundary.
+The governed path is designed around a fail-closed control posture at the decision boundary.
 
-Where the active policy determines that a request falls outside the admissible operating region, the kernel produces:
+Where the active policy determines that a request falls outside the admissible operating region, the composition produces:
 
 ```text
 HARD_VETO
 ```
 
-A `HARD_VETO` is not a recommendation. It is the kernel-level negative execution disposition under the active policy.
+A `HARD_VETO` is not a recommendation. It is the negative execution disposition under the active policy: the operation is refused and reserves no budget.
+
+For a well-formed request with no conclusive veto, if evidence is insufficient or a FLAG states no condition, the composition produces `HOLD`: the operation waits for a complete re-adjudication. The governor checks τ_K (`hold_tau_k_seconds`) at the relevant transitions. A deployment can call `expire_hold` to reject an unresolved operation once the bound is exhausted. Since 5.7.7, `DualKernelCompositionClient` **refuses to construct** without a declared τ_K and its source; the library governor `DualKernelGovernor` still accepts a policy without one, for tests and instruments, which is a declared limit and not a deployment path.
 
 The wider system may additionally implement review, escalation, recovery, or alternative handling according to its deployment profile.
 
 ---
 
-# Quick Start
+# Use the Governed Execution Path
 
-## Install
+```python
+from tenir_governance import (
+    Agent, CompositionPolicy, DualKernelGovernor, MembraneState, Passage,
+    Resource, ScoringKernelAdapter, TransitionMembrane,
+)
+from tenir_kernel.kernel import TenirKernel
 
-```bash
-pip install tenir-governance
+
+def make_governor(policy):
+    state = MembraneState()
+    state.register_resource(Resource(resource_id="budget", capacity=100.0))
+    state.register_agent(Agent(agent_id="agent-1", authority_score=0.9))
+    return DualKernelGovernor(
+        ScoringKernelAdapter(TenirKernel()), TransitionMembrane(state), policy=policy
+    )
+
+
+def adjudicate(policy, **measures):
+    passage = Passage(passage_id="p-1", idempotency_key="op-1", agent_id="agent-1",
+                      action_type="booking", amount=20.0)
+    result = make_governor(policy).adjudicate(
+        passage, resource_id="budget", amount=20.0, **measures
+    )
+    return result["composed_decision"], result["operation_state"]
+
+
+# Illustrative values, not an assessment of any agent or action.
+# In 5.7.7, omitting irreversibility_materiality leaves that measure unknown.
+# In this example no other measure establishes a conclusive veto.
+measures = dict(pressure=0.2, velocity=0.2, capacity=0.9, authority=0.9,
+                context_fit=1.0, evidence_quality=1.0,
+                irreversibility_materiality=0.0)
+reviewed = CompositionPolicy(flag_conditions=("an operator reviews the booking",))
+
+print(adjudicate(CompositionPolicy(), option_space=0.9, **measures))  # ('HOLD', 'hold')
+print(adjudicate(reviewed, option_space=0.9, **measures))             # ('FLAG', 'reserved')
+print(adjudicate(reviewed, **measures))                               # ('HOLD', 'hold')
+
+without_irreversibility = {k: v for k, v in measures.items()
+                           if k != "irreversibility_materiality"}
+print(adjudicate(reviewed, option_space=0.9, **without_irreversibility))  # ('HOLD', 'hold')
 ```
 
-Or with the composition layer and CLI tools (included by default):
+1. With the default policy, the FLAG is held: the policy declares no condition under which a FLAG may authorize.
+2. With a declared condition, the FLAG admits the operation and reserves its budget. Its dispatch will need the acknowledgement `flag_conditions_met={"an operator reviews the booking": "<how it was met>"}`.
+3. Without `option_space`, the call is held for insufficient evidence.
+4. Omitting `irreversibility_materiality` holds this booking. The 5.7.6 default was `0.0`. In 5.7.7 a missing value is unknown. A conclusive veto, such as measured capacity of zero, still takes precedence.
+
+The [guide](docs/agentic-governance-guide.md) continues with dispatch, the acknowledgement, signed proofs of non-execution, mandate re-validation and the resolution of a HOLD.
+
+## Defaults that change what a caller sees
+
+| Default | Effect | What to declare |
+| --- | --- | --- |
+| `CompositionPolicy()` declares no `flag_conditions` | Every FLAG composes to `HOLD`. On the default path the scoring kernel returns `FLAG` at best, because four axes are never measured (`cooperative_control_score`, `trajectory_risk_score`, `manipulation_risk`, `drift`): a deployment that declares no condition admits nothing | `CompositionPolicy(flag_conditions=(...))`, then `flag_conditions_met={...}` on `dispatch` |
+| `option_space` omitted | Without a conclusive veto, `HOLD` (`INSUFFICIENT_EVIDENCE`). Supply the missing measurement with `resolve_hold(..., option_space=...)` | The measured `option_space` |
+| No `attestation_verifier` | After dispatch, no caller-supplied proof of non-execution is accepted: `fail()` returns `False`, the operation moves to `UNKNOWN` and keeps its budget | `HmacAttestationVerifier({key_id: secret})` (HMAC-SHA256, keys of at least 16 bytes) or `Ed25519AttestationVerifier` (needs `cryptography`), and proofs signed with `sign_non_execution_attestation` |
+| `revalidate_mandate_at_dispatch=True` | Dispatch can be refused if a previously registered agent is gone, a required delegation no longer holds, an in-memory resource is missing or no longer covers the amount, or the recorded policy version differs | Keep it on: `False` restores the 5.7.5 behaviour and is a documented weakening |
+| `hold_tau_k_seconds=None` | `DualKernelCompositionClient` refuses to construct (`ValueError`). The library governor still accepts it, and a HOLD then waits without a time bound | `CompositionPolicy(hold_tau_k_seconds=..., hold_tau_k_source="...")`, derived from your own SLAs and field measurements |
+| `irreversibility_materiality` omitted | Unknown, yielding `HOLD` unless a conclusive veto applies. The 5.7.6 default was `0.0` | The measured value, or `0.0` if that is what you stand by |
+| A finite measure outside `[0, 1]`, a boolean or a non-numeric value | Normally `InvalidArgumentError` (`INVALID_ARGUMENT`) before registration. Very large integers can raise `OverflowError` in the finiteness check. `None`, `NaN` and `±inf` are unknown and lead to `HOLD` unless a conclusive veto applies | Normalize measurements and pass `None` for missing data |
+| `ledger_full_verification_at_dispatch=True` | The whole hash chain is re-verified before every dispatch claim, under the quarantine gate: linear in the ledger, once per claim | Keep it on; `False` leaves the full verification to the caller's `verify_ledger()` |
+| Registry without `store_path` | Operation records live in process memory | `DurableOperationRegistry(store_path=...)` |
+| `HashChainedLedger` | Decision entries are SHA-256 hash-chained, without key or signature, in process memory | Keep your own durable, signed record if you need one |
+| Monitoring client and kernel API | `SHADOW_PASSIVE`: a `HARD_VETO` is reported as `allow_with_intended_block` and nothing is blocked | `operating_mode="ENFORCE"` (client) or `TENIR_MODE=ENFORCE` (API), or the governed path |
+
+## Known limits of this line
+
+Each limit below was observed on the code of this line or is stated in the [changelog](CHANGELOG.md). Read "Scope, known limits and trust boundaries" there before any pilot.
+
+- **One host, one governor process.** Multi-host is refused in 5.7.x while FM-20 is open; Raft is limited to development and test nodes on loopback. Not exercised: the SQLite WAL backend under concurrent processes, and clock skew between processes.
+- **No exactly-once external effect.** A lost provider response leaves the operation `UNKNOWN` until a reconciliation through the provider establishes the outcome.
+- **A proof of non-execution is a signature, not an observation.** A valid signature shows that the holder of a declared key attested; it does not show that the provider was observed.
+- **FLAG conditions are acknowledged, not verified.** The runtime refuses the dispatch until each declared condition is acknowledged and records the acknowledgement; whether the condition was met remains the deployment's supervision.
+- **Authority is the governor's own state.** Re-validation at dispatch checks the agent's registration, the delegation, the in-memory budget limit and the policy version. There is no mandate object with an action scope, a per-mandate ceiling or an expiry, and the governor does not read the `capabilities` fields of `Agent` and `Delegation`. τ_K, when declared, bounds the time spent in `HOLD`, not the validity of an admission.
+- **Revocation is local.** Removing an agent changes the in-memory state of one governor; nothing propagates it to other processes.
+- **The decision ledger is not signed.** Its SHA-256 chain has no key: whoever can rewrite a complete copy can produce another consistent history.
+- **Measures are taken as supplied.** The runtime does not check the freshness, provenance or mutual consistency of the measures it receives. For a well-formed request in 5.7.7, the absence of a mandatory measure leads to `HOLD` unless a conclusive veto governs.
+- **`ledger_valid` in a decision is an incremental check.** Since 5.7.7 it re-hashes only the entries appended since the previous verification. An alteration inside the already verified prefix is seen by the full verification — `verify_ledger()`, or the verification run before every dispatch claim — not by this field.
+- **The durable registry rewrites its whole store at every transition.** Its cost grows with the number of records (measured 2026-11-23: 0.95 s per HOLD at 1 000 records). An incremental store is planned, not shipped.
+- **An audit can close an integrity incident without the quarantine gate.** `verify_ledger()` takes the ledger lock only; taking the gate there is deferred to 5.8.0 (author's decision of 2026-11-24).
+- **Leaving `ESCALATED` is not authenticated.** `authorize_exit` accepts any identity and authorization string; `cancel_escalation` asks for none. Releasing the quarantine lock does require a configured verifier.
+- **Policy validation relies on `assert`.** Under `python -O`, `CompositionPolicy.validate()` accepts invalid values.
+- **Records written before 5.7.6.** A `RESERVED` record without admission terms dispatches as a `PASS` admission, with no FLAG acknowledgement to check.
+
+---
+
+# Install and Entry Points
 
 ```bash
-pip install tenir-governance[test]
+python -m pip install tenir-governance              # governed path, monitoring client, CLIs
+python -m pip install "tenir-governance[api]"       # adds the HTTP API of tenir-kernel serve
+python -m pip install "tenir-governance[raft]"      # adds PySyncObj (development/test only) and cryptography (Ed25519)
+python -m pip install "tenir-governance[test]"      # adds the pytest tooling, to run the suite from a checkout
 ```
 
-## Core — Standalone Kernel
+## Kernel CLI and API
 
 ```bash
-cd tenir-kernel
-pip install -r requirements.txt
-./run.sh
+tenir-kernel demo                      # validates and adjudicates the bundled sample object
+tenir-kernel adjudicate object.json    # adjudicates your own schema 1.2 runtime object
 ```
 
-The development server starts on port `8000`.
-
-Example:
+The HTTP API needs the `api` extra and a bearer token of at least 32 characters. It listens on `127.0.0.1:8000` by default:
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/adjudicate \
+export TENIR_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+tenir-kernel serve &
+TENIR_SERVER_PID=$!
+```
+
+Once the server reports that it is ready, run the request in the **same shell** so it uses the token generated above. The request wraps a schema 1.2 runtime object in `runtime_object`.
+
+```bash
+EXAMPLE=$(python -c "from importlib.resources import files; print(files('tenir_kernel.examples') / 'quickstart_runtime_object.json')")
+curl -s -X POST http://127.0.0.1:8000/api/v1/adjudicate \
+  -H "Authorization: Bearer $TENIR_API_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{
-    "actor_id": "operator-1",
-    "action_context": "deploy-model",
-    "p": 0.7,
-    "v": 0.5,
-    "k": 1.2
-  }'
+  -d "{\"runtime_object\": $(cat "$EXAMPLE")}"
 ```
 
-## Full Middleware
+When the local demo is over, stop the server you started with `kill "$TENIR_SERVER_PID"` and clear the shell variables with `unset TENIR_API_TOKEN TENIR_SERVER_PID`.
 
-```bash
-pip install -e .
-docker compose up -d --build
-```
+The response carries `decision`, `execution_disposition` and `execution_allowed`. The API runs in `SHADOW_PASSIVE` unless `TENIR_MODE=ENFORCE`.
 
-Example Python usage:
+## Monitoring client
 
 ```python
 from tenir_governance.sdk import TENIRGovernanceClient, GovernanceEvent
 
-client = TENIRGovernanceClient()
+client = TENIRGovernanceClient()   # SHADOW_PASSIVE: reports intended blocks, blocks nothing
 
 result = client.adjudicate(
     GovernanceEvent(
@@ -269,66 +395,121 @@ result = client.adjudicate(
 print(result.to_business_payload())
 ```
 
+The monitoring client computes S, its trajectory and a CES state, and returns a disposition. It does not reserve budget, govern a dispatch or apply the 5.7.6 controls. Pass `operating_mode="ENFORCE"` to obtain `block` instead of `allow_with_intended_block`.
+
 ---
 
-# Repository Architecture
+# Policy Profiles
 
-> The following v5.3.0 tree is a historical architecture illustration, not an inventory of the current repository or a deployment manifest. Consult the checked-in package and deployment documentation for current paths.
+## Kernel Default Policy
 
-## v5.3.0 · IRON OMEGA
+| Parameter         |  Value |
+| ----------------- | -----: |
+| `epsilon`         | `1e-6` |
+| `hard_veto_below` | `0.75` |
+| `flag_below`      | `0.90` |
+
+## Monitoring Client Policy
+
+| Profile   | Factory                  | Purpose            |
+| --------- | ------------------------ | ------------------ |
+| `default` | `PolicyEngine.default()` | Canonical baseline |
+
+No other policy factory ships with this package.
+
+Default policy fingerprint (`PolicyEngine.default().fingerprint()`, checked by the CI policy gate):
 
 ```text
-tenir-gov/
-│
-├── tenir-kernel/                  # Standalone deterministic kernel
-│   ├── core/
-│   │   ├── policy_engine.py       # S = K / (P × V + ε)
-│   │   └── ledger.py              # SHA-256 / Merkle-backed records
-│   ├── api/
-│   │   └── server.py              # FastAPI adjudication endpoint
-│   ├── tenir_policies.yaml        # Kernel policy configuration
-│   ├── tests/
-│   │   └── test_tenir_kernel.py   # K1–K8 kernel tests
-│   ├── requirements.txt
-│   └── run.sh
-│
-├── tenir_governance/              # Full governance package
-│   ├── nomenclature.py
-│   ├── policy_engine.py
-│   ├── validator.py
-│   ├── regression_corpus.py
-│   ├── sdk.py
-│   ├── polymorphic_surface.py
-│   ├── copy_lint.py
-│   └── ledger_migrate.py
-│
-├── r4/                            # R4 monitor runtime
-├── r5_hardened/                   # R5 hardened runtime
-├── r5_wired/                      # R5 integration layer
-├── interface/                     # Operational interface
-├── tests/                         # Governance-package tests
-├── Dockerfile
-├── docker-compose.yml
-└── .github/workflows/             # CI pipeline
+cb96dd8d35197ab0
 ```
+
+Profiles are deployment configurations. They should not be interpreted as universal TENIR policy values.
 
 ---
 
-# API Reference
+# Auditability
 
-Start the R5 server:
+On the governed path, each decision is appended to a `HashChainedLedger`:
+
+* SHA-256 hashing;
+* chained records;
+* chain verification (`verify_chain()`).
+
+The chain has no key or signature and lives in process memory. It provides **evidence of record integrity against accidental or partial modification**, not against an actor who can rewrite and rehash a complete copy.
+
+The R5 server in this repository (not in the PyPI package) adds Merkle-based integrity structures, ledger verification and inclusion proofs.
+
+A ledger does not, by itself, prove that a policy was correct, that an input was truthful, or that an action was appropriate. Those are separate governance and assurance questions.
+
+---
+
+# Test Suite
+
+Test counts belong to a run, a test selection, a platform and a source revision; they are not universal release guarantees.
+
+* **Release run of 5.7.6** ([run 44830243402](https://github.com/skiredj-prog/tenir_governance/actions/runs/44830243402), tagged checkout `1881c90`, Python 3.12.16, `.[api,test,raft]`): Raft integration suite 81 passed; full suite 1457 passed. The Raft suite overlaps the full suite: do not add the two counts.
+* **From the published sdist:** 1456 of 1457 pass. The sdist does not ship `docs/agentic-governance-guide.md`, which `tests/test_guide_examples.py` reads.
+* **Distribution files on PyPI:** wheel SHA-256 `dd1fe76b0d725484bc67a280204cad337dc4997e0e59fc2423a4615ca4d87791`; sdist SHA-256 `5bddd63cded2cd2e7f4b71399083086a5cc92622d85d4db81a427ea1b4c67a71`.
+* **Python versions:** the release workflow runs Python 3.12 and the CI gate on `main` runs Python 3.11. Python 3.10 is supported by the package metadata but not exercised by CI.
+
+* **Pinned replay of this source line** (commit `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11`, CPython 3.12.3, hash-pinned dependencies, extras `api,r5,test,raft,ep02`, 2026-12-13): full suite **1 686 passed, 0 failed, 0 skipped**; coverage of the delta since `940864d` 244 of 246 statements, the two uncovered lines being `tenir_governance/composition/governor.py:4204` and `tenir_governance/deployment_safety.py:32`. The repository CI on that commit reports all its checks successful. None of this is a qualification: see "Measured state of 5.7.7" above.
+
+To repeat the **5.7.6** test selection, use its published tag. The pinned 5.7.7 replay above used a different revision and set of extras.
 
 ```bash
-docker compose up -d --build
+git checkout v5.7.6
+python -m pip install -e ".[api,test,raft]"
+python -m pytest tests/test_raft_backend.py -q
+python -m pytest tests/ -q
 ```
 
-or:
+These commands exercise the tagged checkout; they do not produce a production-readiness certificate. Record PASS/FAIL/SKIP, JUnit output, selected test paths, operating system and Python version before publishing any count. If coverage is needed, execute and archive a **separately configured** coverage run, naming its omitted paths, measured package and exact source SHA.
+
+Older statements of 733 tests or 96% statement coverage are **not** measurements of 5.7.6 and should not be carried forward.
+
+---
+
+# CI Validation
+
+The repository includes policy and invariant validation:
 
 ```bash
-uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app \
-  --host 0.0.0.0 \
-  --port 8000
+tenir-validate --policy default
+tenir-validate --policy default --json
 ```
+
+`default` is the only policy the validator accepts. The command checks it against the repository's defined invariants.
+
+Conformance to these checks should not be interpreted as proof of organizational governance maturity or production suitability.
+
+---
+
+# Experimental and Historical Components
+
+The repository contains components from earlier R4/R5 development stages and experimental runtime work. They are **not in the PyPI package** and do not carry the 5.7.6 controls:
+
+* `r4/`: R4 monitoring components;
+* `r5_hardened/`, `r5_wired/`: R5 hardened runtime and integration layer, including VPS runtime surfaces, NSL grammar and graph integrations;
+* `interface/`: an operational interface prototype;
+* `tenir-kernel.zip`: the earlier standalone kernel, kept as an archive.
+
+Their presence in the repository does not mean that every component is part of the minimal deterministic kernel or has the same implementation status.
+
+## R5 server
+
+From a checkout, with Docker: copy `.env.example` to `.env`, replace every placeholder secret, then run `docker compose up -d --build`. The service listens on `127.0.0.1:8000`.
+
+Without Docker:
+
+```bash
+python -m pip install -e ".[r5]"
+export TENIR_POLICY_PROFILE=default TENIR_OPERATOR_ID=operator-1
+export TENIR_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export OATH_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+PYTHONPATH=r5_hardened/IRON_OMEGA_R5 uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app --host 127.0.0.1 --port 8000
+```
+
+`TENIR_POLICY_PROFILE=default` is required: the server's built-in fallback profile no longer exists in the package.
 
 | Endpoint                          | Method | Purpose                                    |
 | --------------------------------- | ------ | ------------------------------------------ |
@@ -340,144 +521,11 @@ uvicorn r5_hardened.IRON_OMEGA_R5.r5_server:app \
 | `/health`                         | GET    | Service health                             |
 | `/ws/vps`                         | WS     | VPS runtime stream                         |
 
-Endpoint availability depends on the selected runtime/profile.
+Every `/api/v1/` endpoint needs `Authorization: Bearer $TENIR_API_TOKEN`.
 
----
+## CES State Model
 
-# Policy Profiles
-
-## Kernel Demonstrator Profile
-
-| Parameter         |  Value |
-| ----------------- | -----: |
-| `epsilon`         | `1e-6` |
-| `hard_veto_below` |  `0.5` |
-| `flag_below`      |  `1.2` |
-
-## Full Middleware
-
-| Profile     | Factory                              | Purpose                  |
-| ----------- | ------------------------------------ | ------------------------ |
-| `default`   | `PolicyEngine.default()`             | Canonical baseline       |
-| `partner_a` | `PolicyEngine.um6p_shadow_v4()`      | Shadow-monitor profile   |
-| `partner_b` | `PolicyEngine.ocp_sovereign_pilot()` | Industrial pilot profile |
-
-Default policy fingerprint:
-
-```text
-d083e0b82a16c04d
-```
-
-Profiles are deployment configurations. They should not be interpreted as universal TENIR policy values.
-
----
-
-# Auditability
-
-TENIR-Gov records governance decisions using an append-only cryptographic ledger structure.
-
-The R5 implementation provides:
-
-* SHA-256 hashing;
-* chained records;
-* Merkle-based integrity structures;
-* ledger verification; and
-* inclusion-proof support.
-
-The ledger provides **cryptographic evidence of record integrity**.
-
-It does not, by itself, prove that a policy was correct, that an input was truthful, or that an action was appropriate. Those are separate governance and assurance questions.
-
----
-
-# Test Suite
-
-The **published v5.7.0 source** is identified by tag `v5.7.0`, commit `47ef67e3efc5f3008896a7d88bebf929fa0a98f0`. Test counts and coverage are scoped to a specific GitHub Actions run, test selection, platform and source checkout; they are not universal release guarantees.
-
-The v5.7.0 [release workflow](.github/workflows/release.yml) installs `.[api,test,raft]`, runs the Raft integration suite separately, runs the full `tests/` suite, checks the JUnit Raft cases for skips and failures, and validates the built wheel and sdist before PyPI publishing. The separately executed Raft suite **overlaps** the full suite; do not add these two counts together.
-
-For historic figures and earlier release lines, consult the corresponding immutable Git tags and their CI results. Older statements of 733 tests or 96% statement coverage are **not** measurements of v5.7.0 and should not be carried forward without a versioned test report and exact configuration. The earlier R4 suite also has a different collection scope.
-
-Run the same repository test selection locally from a checkout of the tag, using a compatible Python 3.12 environment and dependencies:
-
-```bash
-python -m pip install -e ".[api,test,raft]"
-python -m pytest tests/test_raft_backend.py -q
-python -m pytest tests/ -q
-```
-
-These commands exercise the tagged checkout when executed in that checkout; they do not themselves produce a production readiness certificate. Record PASS/FAIL/SKIP, JUnit output, selected test paths, operating system and Python version before publishing any count. If coverage is needed, execute and archive a **separately configured** coverage run, naming its omitted paths, measured package and exact source SHA.
-
----
-
-# CI Validation
-
-The repository includes policy and invariant validation:
-
-```bash
-tenir-validate --policy default
-tenir-validate --policy partner_a --json
-tenir-validate --policy partner_b
-```
-
-The validation command checks the selected policy against the repository's defined invariants.
-
-Conformance to these checks should not be interpreted as proof of organizational governance maturity or production suitability.
-
----
-
-# Performance
-
-v5.3.0 includes an internal benchmark performed on:
-
-```text
-AMD Ryzen 9 7950X
-64 GB DDR5
-Ubuntu 22.04
-10,000 sequential requests
-localhost
-minimal JSON payload
-```
-
-Reported measurements:
-
-| Metric                |   Value |
-| --------------------- | ------: |
-| Mean latency          | 12.4 ms |
-| Median / P50          | 10.1 ms |
-| P95                   | 24.7 ms |
-| Ledger write overhead |  4.2 ms |
-| NSL parsing success   |  99.98% |
-
-These measurements are **benchmark observations, not SLAs**.
-
-Results will vary with hardware, payload size, policy complexity, storage, network topology, concurrency, and deployment architecture.
-
-The repository does not use the benchmark to claim a universal throughput guarantee.
-
----
-
-# Experimental and Historical Components
-
-The repository contains components originating from earlier R4/R5 development stages and experimental runtime work.
-
-These include:
-
-* R4 monitoring components;
-* R5 hardened runtime components;
-* VPS runtime surfaces;
-* CES state modelling;
-* additional policy and graph integrations.
-
-Their presence in the repository does not mean that every component is part of the minimal deterministic kernel or has the same implementation status.
-
-The **kernel and full middleware should therefore be distinguished from experimental, integration, and historical components** when evaluating v5.3.0.
-
----
-
-# CES State Model
-
-The repository contains a Cognitive Engagement System (CES) state model:
+The monitoring client and the R5 server classify a Cognitive Engagement System (CES) state:
 
 ```text
 REST
@@ -493,7 +541,7 @@ COLLAPSE
 
 with a recovery path from `SIGNAL_CONFLICT` toward `METABOLIZING`.
 
-CES is an internal/experimental governance-state model in the R5 repository. It is **not required to understand or execute the core admissibility calculation**.
+CES is an internal and experimental state model. The governed path does not use it, and it is **not required to understand or execute the core admissibility calculation**.
 
 | State             | Description                              |
 | ----------------- | ---------------------------------------- |
@@ -502,20 +550,6 @@ CES is an internal/experimental governance-state model in the R5 repository. It 
 | `TENSION`         | Elevated attention state                 |
 | `SIGNAL_CONFLICT` | Competing signals requiring adjudication |
 | `COLLAPSE`        | Critical intervention state              |
-
----
-
-# Terminology
-
-v5.3.0 replaces several historical internal terms with neutral canonical terminology.
-
-| Historical term       | Canonical R5 term       |
-| --------------------- | ----------------------- |
-| `SCHIZOPHRENIA`       | `SIGNAL_CONFLICT`       |
-| `SCHIZOPHRENIA_ALERT` | `SIGNAL_CONFLICT_ALERT` |
-| `WHALE_RESONANCE`     | `DEEP_PATTERN_SIGNAL`   |
-
-Backward-compatible aliases are preserved where required for existing records and compatibility.
 
 ---
 
@@ -543,12 +577,14 @@ It is an additional control layer at the **decision → execution boundary**.
 TENIR-Gov does not claim that:
 
 * the admissibility formula is a universal safety metric;
-* a Merkle ledger proves the correctness of a decision;
+* a hash chain or a Merkle ledger proves the correctness of a decision;
 * deterministic execution control eliminates all agentic-AI risk;
 * a `HARD_VETO` guarantees physical prevention in every deployment;
 * the kernel replaces identity, authorization, cybersecurity, observability, or enterprise governance;
-* benchmark latency represents a production SLA;
-* repository test coverage represents complete operational assurance.
+* repository test coverage represents complete operational assurance;
+* 5.7.6 or 5.7.7 is REG-certified or qualified for general production;
+* a successful CI run, a test count or a code coverage figure establishes a qualification;
+* an external provider effect happens exactly once.
 
 These distinctions are intentional.
 
@@ -562,28 +598,26 @@ The purpose of TENIR-Gov is narrower:
 
 TENIR-Gov is part of the broader TENIR research and engineering program concerning runtime admissibility, autonomous systems, governance boundaries, and preservation of decision integrity under pressure.
 
-The v5.3.0 repository implements the **deterministic governance spine**.
+This repository implements the **deterministic governance spine**.
 
-Broader TENIR concepts and ontological structures may appear in research materials and future releases, but they should not be inferred to be implemented by the v5.3.0 kernel merely because they exist in the broader framework.
+Broader TENIR concepts and ontological structures may appear in research materials and future releases, but they should not be inferred to be implemented by this package merely because they exist in the broader framework.
 
 ---
 
 # Citation
 
-For reproducibility, identify the software version and exact Git tag or commit. The DOI below is an **all-versions concept DOI**, not a version-specific archive:
+Cite the version you used. For 5.7.6:
 
 ```text
 Skiredj, A. (2026).
-TENIR-Gov: Governance Middleware for AI-Enabled Operational Systems.
+TENIR-Gov: Governance Middleware for AI-Enabled Operational Systems (Version 5.7.6).
 Zenodo.
-https://doi.org/10.5281/zenodo.21264802
+https://doi.org/10.5281/zenodo.24408212
 ```
 
-DOI:
+For the unpublished 5.7.7 candidate, cite the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
 
-```text
-https://doi.org/10.5281/zenodo.21264802
-```
+The all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) identifies the series and resolves to the latest version; it is not a version-specific archive. For reproducibility, also give the exact Git tag or commit.
 
 A machine-readable citation is also provided through `CITATION.cff`.
 

@@ -32,7 +32,7 @@ TEST_POLICY_KW = dict(flag_conditions=TEST_FLAG_CONDITIONS)
 
 
 TAU = 60.0
-GOOD = dict(pressure=0.2, velocity=0.2, capacity=0.9, authority=0.9,
+GOOD = dict(irreversibility_materiality=0.0, pressure=0.2, velocity=0.2, capacity=0.9, authority=0.9,
             context_fit=1.0, evidence_quality=1.0, option_space=0.9)
 
 
@@ -61,7 +61,7 @@ def _held(gov):
     gov.scoring = _BrokenScoring()
     p = Passage(agent_id="alice", action_type="payment", amount=10.0)
     adj = gov.adjudicate(p, payload={"action_type": "payment"},
-                         pressure=0.2, velocity=0.2, capacity=0.9,
+                         irreversibility_materiality=0.0, pressure=0.2, velocity=0.2, capacity=0.9,
                          resource_id="budget", amount=10.0)
     assert adj["composed_decision"] == Decision.HOLD.value
     gov.scoring = ScoringKernelAdapter(TenirKernel())
@@ -121,6 +121,23 @@ def test_declared_bound_reaches_governor_created_hold():
     hold = gov.registry.get(p.idempotency_key).hold_record
     assert hold.tau_k_seconds == TAU
     assert hold.tau_k_source == "test SLA"
+
+
+# -- the HOLD clock applies only to held operations -------------------------
+
+def test_hold_timeout_does_not_expire_an_admission(clock):
+    """CT-R4-004a scope witness. An admitted grant has no τ_K deadline."""
+    gov, budget = _governor(_policy())
+    p = Passage(agent_id="alice", action_type="payment", amount=10.0)
+    result = gov.adjudicate(p, resource_id="budget", amount=10.0, **GOOD)
+    assert result["operation_state"] == OperationState.RESERVED.value
+    clock(2 * TAU)
+    out = gov.dispatch_and_execute(
+        p.idempotency_key, "budget", 10.0, flag_conditions_met=TEST_FLAG_ACK
+    )
+    assert out["dispatched"] is True
+    assert len(gov.provider.calls) == 1
+    assert budget.consumed == 10.0
 
 
 # -- controls: inside the bound nothing changes ----------------------------
