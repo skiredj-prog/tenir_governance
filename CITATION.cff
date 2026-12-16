@@ -27,7 +27,8 @@ abstract: >
   under the quarantine gate before each governor dispatch claim in this process.
   Raft remains restricted to development/test loopback nodes while FM-20 is
   open.
-# 5.7.7 is the version the source declares; it is not a published release.
+# 5.7.7 is published on PyPI under the tag v5.7.7; it has no Zenodo archive,
+# so no version DOI of its own.
 version: "5.7.7"
 license: Apache-2.0
 repository-code: "https://github.com/skiredj-prog/tenir_governance"
