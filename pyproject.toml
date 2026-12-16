@@ -73,7 +73,7 @@ raft = [
 ep02 = ["cryptography>=43,<51"]
 
 [tool.setuptools]
-packages = ["tenir_governance", "tenir_governance.objects", "tenir_governance.composition", "tenir_governance.membrane", "tenir_governance.operations", "tenir_governance.assessment", "tenir_governance.experimental", "tenir_kernel", "tenir_kernel.connectors", "tenir_kernel.schemas", "tenir_kernel.examples"]
+packages = ["tenir_governance", "tenir_governance.objects", "tenir_governance.composition", "tenir_governance.membrane", "tenir_governance.operations", "tenir_governance.assessment", "tenir_governance.experimental", "tenir_governance.controls", "tenir_kernel", "tenir_kernel.connectors", "tenir_kernel.schemas", "tenir_kernel.examples"]
 include-package-data = true
 
 [tool.setuptools.package-data]

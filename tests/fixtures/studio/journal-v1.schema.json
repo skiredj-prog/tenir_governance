@@ -1,0 +1,190 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "reg-translation-studio/journal/1",
+ "title": "Journal lu par les contrôles du Translation Studio (format 1)",
+ "description": "Contrat minimal entre une source d'exécution et les contrôles : ce que les contrôles lisent, rien de plus. Les champs en plus sont permis et ignorés. Écrit à partir de ce que TENIR-Gov 5.7.6 enregistre (registre d'opérations, registre haché) et de ce qu'un fournisseur synthétique voit passer. Un journal n'est ni signé ni une preuve. Depuis la version 6 du prototype, un journal peut aussi porter deux champs facultatifs, « events » et « events_observed_until », que seuls les contrôles de délai lisent ; un journal sans ces champs reste un journal de format 1.",
+ "type": "object",
+ "required": [
+  "format",
+  "format_version",
+  "source",
+  "operations",
+  "provider_effects",
+  "ledger"
+ ],
+ "properties": {
+  "format": {
+   "const": "reg-translation-studio/journal"
+  },
+  "format_version": {
+   "const": 1
+  },
+  "source": {
+   "type": "object",
+   "required": [
+    "runtime_version",
+    "synthetic",
+    "signed",
+    "ledger_chains_valid"
+   ],
+   "properties": {
+    "runtime_version": {
+     "type": "string"
+    },
+    "synthetic": {
+     "type": "boolean"
+    },
+    "signed": {
+     "type": "boolean"
+    },
+    "ledger_chains_valid": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "boolean"
+     }
+    }
+   }
+  },
+  "operations": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "idempotency_key",
+     "state",
+     "amount",
+     "flag_conditions",
+     "flag_conditions_met"
+    ],
+    "properties": {
+     "idempotency_key": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "number"
+     },
+     "flag_conditions": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "flag_conditions_met": {
+      "type": "object"
+     },
+     "composed_decision": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "provider_effects": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "idempotency_key",
+     "provider_reference",
+     "action_type",
+     "agent_id",
+     "amount",
+     "payload",
+     "payload_hash"
+    ],
+    "properties": {
+     "idempotency_key": {
+      "type": "string"
+     },
+     "provider_reference": {
+      "type": "string"
+     },
+     "action_type": {
+      "type": "string"
+     },
+     "agent_id": {
+      "type": "string"
+     },
+     "amount": {
+      "type": "number"
+     },
+     "payload": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "payload_hash": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "ledger": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "idempotency_key",
+     "kernel",
+     "decision",
+     "chain_hash",
+     "previous_hash"
+    ],
+    "properties": {
+     "idempotency_key": {
+      "type": "string"
+     },
+     "kernel": {
+      "enum": [
+       "scoring",
+       "membrane",
+       "composed"
+      ]
+     },
+     "decision": {
+      "type": "string"
+     },
+     "chain_hash": {
+      "type": "string"
+     },
+     "previous_hash": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "events": {
+   "description": "Facultatif. Événements horodatés lus par les contrôles de délai. Les heures sont écrites par la source du journal.",
+   "type": "array",
+   "items": {
+    "type": "object",
+    "required": [
+     "type",
+     "subject",
+     "at"
+    ],
+    "properties": {
+     "type": {
+      "type": "string",
+      "minLength": 1
+     },
+     "subject": {
+      "type": "string",
+      "minLength": 1
+     },
+     "at": {
+      "type": "string",
+      "description": "AAAA-MM-JJTHH:MM:SSZ, temps universel. Une heure écrite autrement est permise par le contrat et rendue « illisible » par le contrôle."
+     }
+    }
+   }
+  },
+  "events_observed_until": {
+   "description": "Facultatif. Heure jusqu'à laquelle la source a observé, au même format.",
+   "type": "string"
+  }
+ }
+}

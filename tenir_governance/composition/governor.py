@@ -65,6 +65,7 @@ from ..operations.hold import HoldManager
 from ..operations.payload_binding import canonical_payload_hash
 from .errors import InvalidArgumentError
 from ..assessment.assessor import PostExecutionAssessor, AssessmentReport
+from ..runtime_clock import utc_isoformat
 
 
 def _utc_now_iso() -> str:
@@ -594,12 +595,39 @@ class DualKernelGovernor:
         commit_authority: Any = None,
         require_commit_authorization: bool = False,
         attestation_verifier: Any = None,
+        clock: Any = None,
     ):
         # scoring_kernel is a ScoringKernelAdapter wrapping TenirKernel,
         # or any object with a compatible adjudicate() interface.
         self.scoring = scoring_kernel
         self.membrane = membrane_kernel
-        self.ledger = ledger or HashChainedLedger()
+        # X7 (5.8 development line): one runtime clock per deployment, shared
+        # by the operation registry (created_at, updated_at, state_history)
+        # and the decision ledger (entry timestamps). None: the registry's
+        # clock if the caller built one with a clock, else the system time in
+        # UTC, as in 5.7.7. A registry or ledger built with another clock is
+        # refused here, so one deployment never mixes two time sources in
+        # what it records. A clock that cannot stamp is refused here too.
+        if registry is None:
+            registry = DurableOperationRegistry(clock=clock)
+        registry_clock = registry.clock if isinstance(registry, DurableOperationRegistry) else clock
+        if clock is None:
+            clock = registry_clock
+        elif registry_clock is not clock:
+            raise ValueError(
+                "clock: the operation registry was built with another clock; "
+                "one runtime clock per deployment."
+            )
+        if ledger is None:
+            ledger = HashChainedLedger(clock=clock)
+        elif getattr(ledger, "clock", None) is not clock:
+            raise ValueError(
+                "clock: the ledger was built with another clock; one runtime clock per deployment."
+            )
+        if clock is not None:
+            utc_isoformat(clock)
+        self.clock = clock
+        self.ledger = ledger
         self.policy = policy or CompositionPolicy()
         self.policy.validate()
         # Verifies caller-supplied proofs of non-execution against the keys the
@@ -609,7 +637,7 @@ class DualKernelGovernor:
         if attestation_verifier is not None and not callable(getattr(attestation_verifier, "verify", None)):
             raise ValueError("attestation_verifier must provide verify(attestation) -> str | None")
         self.attestation_verifier = attestation_verifier
-        self.registry = registry or DurableOperationRegistry()
+        self.registry = registry
         self.membrane.state.bind_quarantine_registry(self.registry)
         self.budget_coordinator = budget_coordinator
         # Optional durable reservation backend. When supplied, this becomes
@@ -2950,6 +2978,39 @@ class DualKernelGovernor:
                 "reason": "Provider returned UNKNOWN — reconciliation required.",
             }
 
+    def _record_reconciliation_query(self, record: OperationRecord, recon, error) -> None:
+        """X7 (5.8 development line): one ledger entry per provider query.
+
+        Written as soon as ``provider.reconcile()`` returns or raises, before
+        any settlement, so the entry dates the query itself whatever the
+        settlement does next (the settlement, when there is one, is recorded
+        by the registry's state history). Kernel ``reconciliation``; the
+        decision field carries the provider's answer as given: CONFIRMED,
+        FAILED, UNRESOLVED, or PROVIDER_ERROR when the call raised. In 5.7.7
+        only the I5 path wrote to the ledger, so the time of a query could not
+        be read from the runtime's own records.
+        """
+        from ..operations.provider import ProviderOutcome
+        if error is not None:
+            answer = "PROVIDER_ERROR"
+            rationale = f"Provider queried about the outcome; the call raised {type(error).__name__}."
+        else:
+            resolved = bool(getattr(recon, "resolved", False))
+            outcome = getattr(recon, "outcome", None)
+            if resolved and outcome == ProviderOutcome.CONFIRMED:
+                answer = "CONFIRMED"
+            elif resolved and outcome == ProviderOutcome.FAILED:
+                answer = "FAILED"
+            else:
+                answer = "UNRESOLVED"
+            reference = getattr(recon, "provider_reference", "") or "-"
+            rationale = (f"Provider queried about the outcome; answer {answer} "
+                         f"(resolved={resolved}, reference={reference}).")
+        self.ledger.append(
+            kernel="reconciliation", decision=answer, rationale=rationale,
+            passage_id=record.passage_id, idempotency_key=record.idempotency_key,
+        )
+
     def reconcile_unknown(
         self,
         idempotency_key: str,
@@ -3018,6 +3079,7 @@ class DualKernelGovernor:
                 idempotency_key=idempotency_key,
             )
         except Exception as e:
+            self._record_reconciliation_query(record, None, e)
             current = self.registry.get(idempotency_key)
             if current is not None and current.state == OperationState.DISPATCHING:
                 self.registry.transition_to(idempotency_key, OperationState.UNKNOWN)
@@ -3029,6 +3091,8 @@ class DualKernelGovernor:
                 "provider_error": str(e),
                 "recommendation": "human_review",
             }
+
+        self._record_reconciliation_query(record, recon, None)
 
         # Provider calls may run concurrently (some providers require that for
         # bounded reconciliation); serialize only the settlement phase.

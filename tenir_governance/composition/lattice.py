@@ -29,6 +29,7 @@ from uuid import uuid4
 
 from .decisions import Decision, ExecutionStatus, CheckType
 from .policy import CompositionPolicy
+from ..runtime_clock import utc_isoformat
 
 
 # ── Decision Lattice ────────────────────────────────────────────────────
@@ -191,9 +192,16 @@ class HashChainedLedger:
     links to its predecessor), not authenticity: it is bound to no key, so an
     entry rewritten and the chain re-hashed from it verifies. ``entries``
     gives the live list; a caller that mutates it alters the ledger.
+
+    Clock (5.8 development line, candidate requirement X7): ``clock`` is the
+    deployment's runtime clock (see ``tenir_governance.runtime_clock``).
+    None keeps the behaviour of 5.7.7: each entry is stamped with the system
+    time in UTC. The timestamp is hashed with the entry, as before. Declared
+    limit: a ledger built with a clock that cannot be pickled cannot be
+    pickled either (``copy.deepcopy`` still works).
     """
 
-    def __init__(self):
+    def __init__(self, clock=None):
         self._lock = threading.RLock()
         self._entries: list[LedgerEntry] = []
         self._last_hash = "GENESIS"
@@ -201,6 +209,7 @@ class HashChainedLedger:
         # hash of the last of them (GENESIS when none).
         self._verified_count = 0
         self._verified_hash = "GENESIS"
+        self._clock = clock
 
     # The lock is per instance and never copied or serialised: a deep copy or
     # an unpickled ledger gets a fresh one (a snapshot of the ledger is an
@@ -243,7 +252,14 @@ class HashChainedLedger:
 
     def __setstate__(self, state):
         self.__dict__.update(state)
+        # A ledger pickled by 5.7.7 or earlier has no clock: the system clock.
+        self.__dict__.setdefault("_clock", None)
         self._lock = threading.RLock()
+
+    @property
+    def clock(self):
+        """The runtime clock that stamps new entries (None: system time, UTC)."""
+        return getattr(self, "_clock", None)
 
     @property
     def entries(self) -> list[LedgerEntry]:
@@ -286,7 +302,9 @@ class HashChainedLedger:
         composed_decision: str = "",
     ) -> str:
         with self._lock:
+            stamp = {} if self.clock is None else {"timestamp": utc_isoformat(self.clock)}
             entry = LedgerEntry(
+                **stamp,
                 previous_hash=self._last_hash,
                 kernel=kernel,
                 decision=decision,
