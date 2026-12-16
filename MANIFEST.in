@@ -5,3 +5,7 @@
 include docs/agentic-governance-guide.md
 include CHANGELOG.md
 include CITATION.cff
+# The 5.8 development line vendors the Translation Studio journal schema for
+# tests/test_x7_runtime_timestamps.py, which reads it at import time: without
+# it, collection of the suite from an unpacked sdist stops on FileNotFoundError.
+include tests/fixtures/studio/journal-v1.schema.json
