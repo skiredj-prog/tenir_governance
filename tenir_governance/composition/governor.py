@@ -66,6 +66,7 @@ from ..operations.payload_binding import canonical_payload_hash
 from .errors import InvalidArgumentError
 from ..assessment.assessor import PostExecutionAssessor, AssessmentReport
 from ..runtime_clock import utc_isoformat
+from ..controls.gate import ControlGate, GateReport, PRE_ADMISSION, PRE_DISPATCH
 
 
 def _utc_now_iso() -> str:
@@ -596,6 +597,7 @@ class DualKernelGovernor:
         require_commit_authorization: bool = False,
         attestation_verifier: Any = None,
         clock: Any = None,
+        control_gate: ControlGate | None = None,
     ):
         # scoring_kernel is a ScoringKernelAdapter wrapping TenirKernel,
         # or any object with a compatible adjudicate() interface.
@@ -628,6 +630,14 @@ class DualKernelGovernor:
             utc_isoformat(clock)
         self.clock = clock
         self.ledger = ledger
+        # 5.8 development line: Translation Studio controls evaluated before
+        # admission (PRE_ADMISSION, also at each HOLD re-adjudication) and
+        # before dispatch (PRE_DISPATCH). None: no gate, as in 5.7.7. The
+        # gate's outcome is ledgered (kernel "control") and, in ENFORCE mode
+        # only, takes permission away; it never softens a decision.
+        if control_gate is not None and not isinstance(control_gate, ControlGate):
+            raise TypeError("control_gate must be a tenir_governance.controls.ControlGate")
+        self.control_gate = control_gate
         self.policy = policy or CompositionPolicy()
         self.policy.validate()
         # Verifies caller-supplied proofs of non-execution against the keys the
@@ -891,6 +901,25 @@ class DualKernelGovernor:
             composed_decision=composed_decision,
         )
 
+        # 5b. Control gate, PRE_ADMISSION (5.8 development line): only an
+        # admission the kernels would grant is evaluated, and in ENFORCE mode
+        # a HOLD or ESCALATE outcome turns it into a HOLD (a later composed
+        # entry records it). A HOLD or HARD_VETO is never touched.
+        gate_report = None
+        if composed_decision in (Decision.PASS.value, Decision.FLAG.value):
+            gate_report = self._run_control_gate(PRE_ADMISSION, {
+                "idempotency_key": idem_key, "action_type": passage.action_type,
+                "agent_id": passage.agent_id, "amount": amount, "payload": payload,
+                "payload_hash": authorized_payload_hash,
+            }, passage.passage_id)
+            if gate_report is not None and gate_report.restricts:
+                composed_decision = Decision.HOLD.value
+                composed_rationale = gate_report.hold_rationale()
+                self.ledger.append(
+                    kernel="composed", decision=composed_decision, rationale=composed_rationale,
+                    passage_id=passage.passage_id, idempotency_key=idem_key,
+                )
+
         # A network-backed reservation can block indefinitely. Perform that
         # external call before taking the shared quarantine gate, then make
         # the final admission decision and state claim under the gate. If an
@@ -1111,6 +1140,9 @@ class DualKernelGovernor:
             if current is not None:
                 response["operation_state"] = current.state.value
                 response["budget_reserved"] = bool(current.budget_reserved)
+        if gate_report is not None:
+            response["control_gate"] = gate_report.as_list()
+            response["escalation_requested"] = gate_report.escalation_requested
         return response
 
     def _refuse_out_of_domain(self, named: dict[str, Any], *, passage, idem_key: str) -> None:
@@ -2262,6 +2294,30 @@ class DualKernelGovernor:
                 if refusal is not None:
                     return refusal
             record = self.registry.get(idempotency_key)
+            # 5.8 development line: control gate, PRE_DISPATCH, after the
+            # acknowledgements are recorded and before any authority call or
+            # claim. In ENFORCE mode a HOLD or ESCALATE refuses the dispatch:
+            # nothing is claimed, the operation stays RESERVED.
+            if record is not None and record.state == OperationState.RESERVED:
+                # A payload that cannot be hashed is refused below by the
+                # claim ("Dispatch payload is invalid"): nothing to evaluate.
+                try:
+                    gate_payload_hash = canonical_payload_hash(actual_payload)
+                except (TypeError, ValueError):
+                    gate_payload_hash = None
+                if gate_payload_hash is not None:
+                    gate_report = self._run_control_gate(PRE_DISPATCH, {
+                        "idempotency_key": idempotency_key, "action_type": record.action_type,
+                        "agent_id": record.agent_id, "amount": record.amount,
+                        "payload": actual_payload, "payload_hash": gate_payload_hash,
+                    }, record.passage_id)
+                    if gate_report is not None and gate_report.restricts:
+                        return {
+                            "dispatched": False,
+                            "reason": gate_report.dispatch_refusal(),
+                            "operation_state": record.state.value,
+                            "control_gate": gate_report.as_list(),
+                        }
         if record is not None and record.commit_gate_required and record.state == OperationState.RESERVED:
             from ..experimental.ep02_commit_authorization import canonical_payload_bytes
 
@@ -2977,6 +3033,25 @@ class DualKernelGovernor:
                 "provider_latency_ms": prov_result.latency_ms,
                 "reason": "Provider returned UNKNOWN — reconciliation required.",
             }
+
+    def _run_control_gate(self, stage: str, candidate: dict, passage_id: str) -> GateReport | None:
+        """Evaluate the gate's contracts of ``stage`` for one candidate; ledger each outcome.
+
+        5.8 development line. Runs outside the quarantine gate, so a slow
+        control never delays a quarantine activation. Returns None when no
+        gate is configured or the stage has no contract.
+        """
+        if self.control_gate is None:
+            return None
+        report = self.control_gate.evaluate(stage, self, candidate)
+        if report is None:
+            return None
+        for evaluation in report.evaluations:
+            self.ledger.append(
+                kernel="control", decision=evaluation.outcome, rationale=evaluation.rationale(),
+                passage_id=passage_id, idempotency_key=candidate["idempotency_key"],
+            )
+        return report
 
     def _record_reconciliation_query(self, record: OperationRecord, recon, error) -> None:
         """X7 (5.8 development line): one ledger entry per provider query.
@@ -4076,6 +4151,7 @@ class DualKernelGovernor:
                         passage, pressure, velocity, capacity, option_space,
                         authority, context_fit, evidence_quality, irreversibility_materiality,
                         delegation, resource_id, amount, trajectory_id,
+                        payload=payload,
                     )
         except Exception:
             current = self.registry.get(idempotency_key)
@@ -4093,6 +4169,7 @@ class DualKernelGovernor:
         evidence_quality: float | None, irreversibility_materiality: float | None,
         delegation, resource_id: str | None, amount: float,
         trajectory_id: str | None,
+        payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Internal: re-adjudicate a HOLD operation with new evidence.
 
@@ -4207,6 +4284,25 @@ class DualKernelGovernor:
                 rationale=composed_rationale, passage_id=passage.passage_id,
                 idempotency_key=idem_key,
             )
+
+        # Control gate, PRE_ADMISSION, at re-adjudication (5.8 development
+        # line): the controls run again on the registry as it is now; in
+        # ENFORCE mode a HOLD or ESCALATE keeps the operation in HOLD.
+        gate_report = None
+        if not quarantine_retained and composed_decision in (Decision.PASS.value, Decision.FLAG.value):
+            held = self.registry.get(idem_key)
+            gate_report = self._run_control_gate(PRE_ADMISSION, {
+                "idempotency_key": idem_key, "action_type": passage.action_type,
+                "agent_id": passage.agent_id, "amount": amount, "payload": payload,
+                "payload_hash": held.payload_hash if held is not None else canonical_payload_hash(payload),
+            }, passage.passage_id)
+            if gate_report is not None and gate_report.restricts:
+                composed_decision = Decision.HOLD.value
+                composed_rationale = gate_report.hold_rationale()
+                self.ledger.append(
+                    kernel="composed", decision=composed_decision, rationale=composed_rationale,
+                    passage_id=passage.passage_id, idempotency_key=idem_key,
+                )
 
         # Rule A (5.7.7 candidate): a HOLD on insufficient evidence reserved
         # nothing (see adjudicate). Once the evidence is complete, the retained
@@ -4422,6 +4518,9 @@ class DualKernelGovernor:
             "ledger_valid": self.ledger.verify_new_entries(),
             **self._flag_fields(composed_decision, scoring_result),
             "hold_resolved": hold_resolved,
+            **({"control_gate": gate_report.as_list(),
+                "escalation_requested": gate_report.escalation_requested}
+               if gate_report is not None else {}),
         }
 
     def _release_hold_budget_before_terminal_transition(
