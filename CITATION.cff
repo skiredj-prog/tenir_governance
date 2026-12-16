@@ -12,11 +12,10 @@ abstract: >
   Neuro-symbolic intent validation, graph-based policy evaluation and
   Merkle structures with inclusion proofs belong to the R5 server in the
   repository, which is not part of the published distribution.
-  The 5.7.7 source line is merged into the repository's main branch; at the
-  time of writing it has no tag, no distributed package and no version DOI,
-  and the DOI below identifies the version series, not this source line.
-  Cite the version DOI of a published release when one exists, otherwise the
-  exact commit measured. The 5.7.7 source line
+  5.7.7 is released under the tag v5.7.7 and distributed on PyPI; it has no
+  Zenodo archive of its own, so no version DOI, and the DOI below identifies
+  the version series, not this release. Cite the tag, or the exact commit
+  measured. The 5.7.7 source line
   builds on the published 5.7.6 release, continuing the
   fail-closed hardening of the single-host pilot line: the composition client
   requires a declared τ_K, an absent mandatory measure holds unless a

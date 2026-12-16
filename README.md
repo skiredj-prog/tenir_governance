@@ -21,9 +21,9 @@ It does not replace an LLM, an identity system, an observability stack, a policy
 
 | | 5.7.6 | 5.7.7 (this source line) |
 | --- | --- | --- |
-| **Published** | PyPI, 2026-11-20 · tag [`v5.7.6`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.6) · commit `1881c90bb33a0cf1218df5381698c4e3c8dd4df2` | **Not published.** Merged into `main` on 2026-12-15 as `3963a965eb126054749759ad17db36a773f6551b`; no PyPI release, no tag, no version DOI. Install it from a checkout of this source line |
-| **Archive** | Version DOI [10.5281/zenodo.24408212](https://doi.org/10.5281/zenodo.24408212) · all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) (the badge above) | None yet |
-| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | A bounded technical release on the same single-host line, merged and not published. Its declared status is `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
+| **Published** | PyPI, 2026-11-20 · tag [`v5.7.6`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.6) · commit `1881c90bb33a0cf1218df5381698c4e3c8dd4df2` | PyPI, 2026-12-16 · tag [`v5.7.7`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.7) · merged into `main` on 2026-12-15 as `3963a965eb126054749759ad17db36a773f6551b` |
+| **Archive** | Version DOI [10.5281/zenodo.24408212](https://doi.org/10.5281/zenodo.24408212) · all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) (the badge above) | No Zenodo archive and no version DOI for this release: cite the all-versions DOI, or the tag |
+| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | A bounded technical release on the same single-host line. Its declared status is `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
 | **What it is not** | Not REG-certified · not qualified for general production · no multi-host deployment while FM-20 is open · no exactly-once guarantee for external provider effects | The same four, and: no independent review has been established, and no qualification is claimed |
 | **REG qualification** | On hold: a run of the REG v0.7.0 harness on the PyPI distribution (2026-11-22) did not reach a PASS | On hold. The 13 December run measured `21499b3` against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below |
 | **Upgrading** | 5.7.6 hardens 5.7.0 (the 5.7.5 candidate was merged but never published) and changes documented behaviour. Read "Upgrading from 5.7.5 (and from 5.7.0)" and "Scope, known limits and trust boundaries" in the [changelog](CHANGELOG.md), and the [threat model](docs/threat-model-v1.md) | Some 5.7.6 callers must change. The composition client requires a declared τ_K and its source at construction. Callers must also handle revised decisions and `InvalidArgumentError`. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading |
@@ -48,13 +48,13 @@ These figures belong to that pair and that run. They are not transferable to ano
 Python 3.10 or later. The walkthrough needs no model, network access, account or provider credentials.
 
 ```bash
-python -m pip install tenir-governance==5.7.6
+python -m pip install tenir-governance==5.7.7
 python -m tenir_governance.quickstart preflight
 python -m tenir_governance.quickstart run --output booking-demo
 python -m tenir_governance.quickstart verify booking-demo
 ```
 
-5.7.6 is the published version. To run the same walkthrough on this source line, install it from a checkout instead (`python -m pip install -e .`); `preflight` then reports `TENIR-Gov 5.7.7`.
+`preflight` reports `TENIR-Gov 5.7.7`. For the previous line, pin `tenir-governance==5.7.6` instead. From a checkout, `python -m pip install -e .` runs the same walkthrough.
 
 The walkthrough books a synthetic hotel room and loses the provider's reply. TENIR-Gov keeps the operation `UNKNOWN`, refuses a second dispatch, then finds the original receipt through a status lookup and resolves the operation as `CONFIRMED`: one dispatch, one synthetic booking. Run it again with `--keep-unknown` and a new output directory to see the operation stay `UNKNOWN` when no receipt can be found. The evidence files are unsigned and synthetic; `verify` checks their local consistency only.
 
@@ -615,7 +615,7 @@ Zenodo.
 https://doi.org/10.5281/zenodo.24408212
 ```
 
-While 5.7.7 is not published, cite the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
+5.7.7 has no Zenodo archive and no version DOI: cite the tag `v5.7.7`, or the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
 
 The all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) identifies the series and resolves to the latest version; it is not a version-specific archive. For reproducibility, also give the exact Git tag or commit.
 
