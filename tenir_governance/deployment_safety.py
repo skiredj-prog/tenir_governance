@@ -8,7 +8,7 @@ from typing import Mapping
 
 
 MULTI_HOST_DISABLED_MESSAGE = (
-    "Multi-host is disabled in v5.7.x due to open FM-20 "
+    "Multi-host is disabled in v5.7.x and in the 5.8 development line due to open FM-20 "
     "(PySyncObj transport). See Threat Model."
 )
 RAFT_PRODUCTION_DISABLED_MESSAGE = (
@@ -16,6 +16,14 @@ RAFT_PRODUCTION_DISABLED_MESSAGE = (
     "(PySyncObj command transport uses pickle). See Threat Model."
 )
 _ENVIRONMENTS = {"development", "test", "staging", "production"}
+
+
+def fm20_open(release_version: str) -> bool:
+    """True for a release line in which FM-20 is open: 5.7.x, and the 5.8
+    development line (5.8.0-dev.N), which has not closed it. Opening the 5.8
+    development line must not lift the multi-host and production-Raft guards
+    that a bare version bump to 5.8 would otherwise lift."""
+    return release_version.startswith("5.7.") or release_version.startswith("5.8.0-dev")
 _HOST_SCOPES = {"single-host", "multi-host"}
 
 
@@ -29,7 +37,7 @@ def current_release_version() -> str:
         try:
             return version("tenir-governance")
         except PackageNotFoundError:
-            return "5.7.7"
+            return "5.8.0-dev.0"
 
 
 def runtime_environment(environ: Mapping[str, str] | None = None) -> str:
@@ -68,7 +76,7 @@ def enforce_host_scope(
         raise RuntimeError("HOST_SCOPE must be single-host or multi-host")
 
     running_version = release_version or current_release_version()
-    if running_version.startswith("5.7.") and scope == "multi-host":
+    if fm20_open(running_version) and scope == "multi-host":
         raise RuntimeError(MULTI_HOST_DISABLED_MESSAGE)
     return scope
 
