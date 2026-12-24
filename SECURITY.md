@@ -5,9 +5,9 @@
 | Version / Line                         | Supported | Notes |
 |----------------------------------------|-----------|-------|
 | 5.7.7 (published 2026-12-16, tag `v5.7.7`) | Conditional | Current release. Single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. Not REG-qualified, no independent review established. See [the release declaration](docs/5.7.7-release-declaration.md) and [what 5.7.7 excludes](docs/5.7.7-scope.md). |
-| 5.7.6 (published 2026-11-20, tag `v5.7.6`) | Conditional | Previous patch of the 5.7 line, same single-host boundaries. Under the rule below, security fixes go to 5.7.7. |
+| 5.7.6 (published 2026-11-20, tag `v5.7.6`) | Conditional | Previous patch of the 5.7 line, same single-host boundaries. Still receives security fixes, as an exception to the rule below (owner decision of 2026-12-24). |
 | 5.7.5 | ❌ | Merged on `main` (`42513bf`) but never tagged or published. |
-| 5.7.0 (published 2026-10-24) | Conditional | Single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. No C3 multi-host or external exactly-once guarantee. |
+| 5.7.0 (published 2026-10-24) | ❌ | No longer supported since 2026-12-24: upgrade to 5.7.7. Its boundaries were: single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. No C3 multi-host or external exactly-once guarantee. |
 | 5.6.1 (published)                      | ✅        | Released 2026-10-20; Raft limited to declared development/test environments and loopback. |
 | 5.6.0 (published GitHub release)       | ⚠️ Limited | Experimental PySyncObj transport; FM-20 open; not approved for production or physical multi-host. |
 | 5.5.x (Agentic Governance Profile)     | ✅        | Prior published line; single-host operational guarantees only. |
@@ -17,7 +17,7 @@
 | 5.1.x / 5.0.x (IRON OMEGA R5)          | ⚠️ Limited | Security fixes only; migrate to 5.2+ recommended. |
 | Pre-R5 / 4.x and earlier               | ❌        | No longer supported. |
 
-Only the latest patch release within a supported minor line receives security updates.
+Only the latest patch release within a supported minor line receives security updates. In the 5.7 line, 5.7.7 and 5.7.6 both receive them.
 
 The following commands install the published 5.7.7 distribution. Installation does not imply production suitability; configure the required manifest, durable store, security controls and environment independently:
 
