@@ -1,6 +1,6 @@
 # TENIR-Gov — Scope and relationship to REG-ARCH
 
-**Runtime:** `tenir_governance` **5.7.6**, tag `v5.7.6` (20 November 2026).
+**Runtime:** `tenir_governance` **5.7.7**, tag `v5.7.7` (published 16 December 2026). `main` carries the unreleased 5.8 development line.
 
 **Document status:** scope declaration; not a REG-ARCH ratification, refinement declaration, or certificate.
 
@@ -17,9 +17,10 @@ TENIR-Gov is an **implementation informed by REG-ARCH**. It does **not** claim c
 ## Conformance evidence and revision separation
 
 - **Last revision pinned by the REG conformance suite:** TENIR-Gov **5.7.0**, commit `47ef67e3efc5f3008896a7d88bebf929fa0a98f0`, declared in [reg-conformance/conformance-target.json](https://github.com/skiredj-prog/reg-conformance/blob/main/conformance-target.json).
-- **Current runtime:** 5.7.6. Revisions 5.7.1–5.7.6 have **not been replayed against that pinned conformance suite**. Updating the package version does not move or extend the evidence.
+- **Current runtime:** 5.7.7. Revisions after 5.7.0 have **not been replayed against that pinned conformance suite**. Updating the package version does not move or extend the evidence.
+- **Measurements of 5.7.7 with another instrument:** the 5.7.7 source line was measured against REG Conformance instrument `80c2963` in a pinned environment. The result was exit code 2, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. It is not a conformance claim. See the [5.7.7 release declaration](docs/5.7.7-release-declaration.md).
 - **Scope of the pinned Raft evidence:** a single-host, localhost/loopback topology with separate ports. Not physical multi-host qualification, Byzantine tolerance, hardened transport, exactly-once effects at an external provider, or independent third-party certification of this runtime and scope.
-- An **independent, limited Raft re-run for the earlier 5.6.1 line** is documented in the REG record. It remains valid within its stated environment and does not certify 5.7.6 or the REG-ARCH candidate.
+- An **independent, limited Raft re-run for the earlier 5.6.1 line** is documented in the REG record. It remains valid within its stated environment and does not certify 5.7.6, 5.7.7 or the REG-ARCH candidate.
 
 ## Declared gaps and decision boundary
 

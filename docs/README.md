@@ -35,7 +35,7 @@ Four classes:
 | --- | --- | --- |
 | [HOLD / TENIR-Gov identity lock](../DECISION_HOLD_TENIR_GOV_IDENTITY_LOCK.md) | 2026-11-10 | HOLD and TENIR-Gov are distinct names |
 | [HOLD capability migration](HOLD_MIGRATION.md) | 2026-11-10 | Inventory and migration contract; migration not complete |
-| [Scope declaration](../tenir-gov-scope.md) | 2026-10-30 | Scope of TENIR-Gov; its status is under review in #145 |
+| [Scope declaration](../tenir-gov-scope.md) | 2026-12-24 | Scope of TENIR-Gov 5.7.7: informed by REG-ARCH, which is not normative for it |
 | [REG-ARCH note 5.1.1](../REG-ARCH_Note_2-Kernel.md) (FR) | 2026-12-14 | The two-kernel design is an implementation, not a REG-ARCH requirement |
 
 ## Historical
