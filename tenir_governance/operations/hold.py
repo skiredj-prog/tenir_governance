@@ -39,6 +39,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from ..runtime_clock import utc_isoformat
 from .registry import (
     DurableOperationRegistry,
     OperationRecord,
@@ -71,6 +72,21 @@ class HoldManager:
 
     def __init__(self, registry: DurableOperationRegistry):
         self._registry = registry
+
+    # X7 (5.8 development line): HOLD times (hold_start, escalated_at,
+    # receipts) and the τ_K check read the deployment's runtime clock, the
+    # one the registry stamps with (None: system time, UTC, as in 5.7.7).
+    # One deployment, one time source.
+    def _clock(self):
+        return getattr(self._registry, "clock", None)
+
+    def _now(self) -> str:
+        clock = self._clock()
+        return _utc_now() if clock is None else utc_isoformat(clock)
+
+    def _now_seconds(self) -> float:
+        clock = self._clock()
+        return _utc_now_seconds() if clock is None else datetime.fromisoformat(utc_isoformat(clock)).timestamp()
 
     def enter_hold(
         self,
@@ -110,7 +126,7 @@ class HoldManager:
             }
 
         hold_record = HoldRecord(
-            hold_start=_utc_now(),
+            hold_start=self._now(),
             tau_k_seconds=tau_k_seconds,
             tau_k_source=tau_k_source,
         )
@@ -199,7 +215,7 @@ class HoldManager:
             idempotency_key,
             OperationState.ESCALATED,
             hold_record_changes={
-                "escalated_at": _utc_now(),
+                "escalated_at": self._now(),
                 "escalated_by": escalated_by,
                 "exit_reason": "escalated",
             },
@@ -268,7 +284,7 @@ class HoldManager:
         receipt = ExitReceipt(
             authorized_by=authorized_by,
             scope=scope,
-            timestamp=_utc_now(),
+            timestamp=self._now(),
             authorization=authorization,
             reason=reason,
         )
@@ -431,7 +447,7 @@ class HoldManager:
         receipt = ExitReceipt(
             authorized_by=cancelled_by,
             scope="cancel_escalation",
-            timestamp=_utc_now(),
+            timestamp=self._now(),
             authorization=decision,
             reason=reason,
         )
@@ -479,7 +495,7 @@ class HoldManager:
                     "tau_k_remaining": 0.0,
                     "reason": "No τ_K bound set — cannot check expiry."}
 
-        now = current_epoch or _utc_now_seconds()
+        now = current_epoch or self._now_seconds()
         hold_start_epoch = datetime.fromisoformat(
             record.hold_record.hold_start
         ).timestamp()

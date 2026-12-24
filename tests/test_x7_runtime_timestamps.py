@@ -267,3 +267,47 @@ def test_export_is_a_format_1_journal_whose_events_come_from_the_runtime_only():
     assert journal["source"]["ledger_chains_valid"] == {"d1": True}
     assert journal["operations"][0]["flag_conditions_met"] == {CONDITION: "done"}
     json.dumps(journal, allow_nan=False)
+
+
+# CX-04 (candidate REG line, 2026-12-24; Aziz card 05:15:30Z "Tout sur l'horloge du déploiement"):
+# every time the runtime writes about an operation, HOLD and τ_K included, comes from the
+# deployment clock. Before this change attested_at, hold_start, escalated_at, resolved_at
+# and the τ_K check read the system clock even when the deployment declared one.
+
+def test_failed_answer_attestation_is_dated_by_the_deployment_clock():
+    clock = StepClock()
+    gov = governor(clock=clock, provider=Provider(["failed"]))
+    admit(gov, "k1")
+    send(gov, "k1")
+    clock.wait(7)
+    gov.reconcile_unknown("k1")
+    attested = gov.registry.get("k1").non_execution_attested
+    assert attested is not None and attested["attested_at"] == "2026-12-15T09:07:00+00:00"
+
+
+def test_hold_times_and_tau_k_follow_the_deployment_clock():
+    from tenir_governance.operations import HoldManager
+    clock = StepClock()
+    registry = DurableOperationRegistry(clock=clock)
+    registry.register(OperationRecord(idempotency_key="h1", passage_id="p1", agent_id="agent", action_type="payment"))
+    manager = HoldManager(registry)
+    manager.enter_hold("h1", tau_k_seconds=300, tau_k_source="test")
+    assert registry.get("h1").hold_record.hold_start == "2026-12-15T09:00:00+00:00"
+    clock.wait(4)
+    assert manager.check_tau_k_expiry("h1")["expired"] is False
+    clock.wait(2)
+    assert manager.check_tau_k_expiry("h1")["expired"] is True
+    manager.escalate_hold("h1", escalated_by="test")
+    assert registry.get("h1").hold_record.escalated_at == "2026-12-15T09:06:00+00:00"
+
+
+def test_the_governor_reads_tau_k_on_the_deployment_clock():
+    from tenir_governance.operations import HoldManager
+    clock = StepClock()
+    gov = governor(clock=clock, provider=Provider())
+    gov.registry.register(OperationRecord(idempotency_key="h2", passage_id="p2", agent_id="agent", action_type="payment"))
+    HoldManager(gov.registry).enter_hold("h2", tau_k_seconds=600, tau_k_source="test")
+    record = gov.registry.get("h2")
+    assert gov._tau_k_exhausted(record) is False
+    clock.wait(11)
+    assert gov._tau_k_exhausted(gov.registry.get("h2")) is True

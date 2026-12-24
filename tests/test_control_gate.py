@@ -54,6 +54,8 @@ def main(argv):
     with open(argv[1], "rb") as stream:
         view = json.loads(stream.read().decode("utf-8"))
     effects = view.get("provider_effects") or []
+    if behaviour == "observe_nothing":
+        effects = []
     if behaviour == "crash_always" or (effects and behaviour == "crash"):
         raise RuntimeError("synthetic crash")
     if effects and behaviour == "sleep":
@@ -72,6 +74,8 @@ def main(argv):
         for e in effects:
             if not e.get("candidate"):
                 failing.append(line(e, "failing"))
+    elif behaviour == "keyless_review" and effects:
+        review.append({"key": None, "code": "TEST_NEVER_SEEN", "reference": None, "other": None})
     elif behaviour == "same_payload_hash":
         seen = {}
         for e in effects:
@@ -82,6 +86,8 @@ def main(argv):
                 seen[h] = e.get("provider_reference")
     verdict = ("ECART_OBSERVE" if failing else "LECTURE_INCOMPLETE" if unreadable else
                "A_EXAMINER" if review else "AUCUN_ECART_OBSERVE" if effects else "AUCUNE_OBSERVATION")
+    if effects and behaviour == "sans_objet":
+        verdict = "SANS_OBJET"
     if effects and behaviour == "unknown_verdict":
         verdict = "PEUT_ETRE"
     profile = "CAND_SOMEONE_ELSE" if (effects and behaviour == "wrong_profile") else PARAMS["profile_id"]
@@ -112,7 +118,8 @@ def sha(data: bytes) -> str:
 
 
 def write_gate(tmp_path: Path, behaviour: str, *, stage="PRE_ADMISSION", mode="ENFORCE", to_review="ESCALATE",
-               max_duration_ms=5000, edit=None, name="t") -> tuple[str, str]:
+               max_duration_ms=5000, edit=None, name="t", contract_version="0.2-projet", spec_version=3,
+               declared_version=None, kind=None) -> tuple[str, str]:
     params = json.dumps({
         "profile_id": "CAND_TEST_GATE", "rule_id": "T-1",
         "rule_text_sha256": sha(RULE_TEXT.encode("utf-8")), "generated_by": "test", "status": "CANDIDAT_NON_ADMIS",
@@ -123,18 +130,20 @@ def write_gate(tmp_path: Path, behaviour: str, *, stage="PRE_ADMISSION", mode="E
              "obligation": "synthetic"},
         ],
     }, indent=2)
-    spec = json.dumps({"marker": "reg-translation-studio/controles", "version": 3, "controls": {
+    spec = json.dumps({"marker": "reg-translation-studio/controles", "version": spec_version, "controls": {
         "OBS_TEST_PROPERTY": {"fidelity": "PARTIELLE"}, "OBS_TEST_NOT_OBSERVABLE": {"fidelity": "NON_OBSERVABLE"}}})
     code = ("#!/usr/bin/env python3\nimport json\n\nPARAMS = json.loads(r'''" + params + "''')\n\n"
             "SPEC = json.loads(r'''" + spec + "''')\n" + CONTROL_LOGIC).encode("utf-8")
     contract = {
-        "contract_version": "0.2-projet", "control_id": "ENF_TEST_" + name.upper(),
+        "contract_version": contract_version, "control_id": "ENF_TEST_" + name.upper(),
         "source": {"rule_id": "T-1", "rule_text": RULE_TEXT, "rule_text_sha256": sha(RULE_TEXT.encode("utf-8")),
                    "candidate_property": "CAND_TEST_PROPERTY", "observation_control": "OBS_TEST_PROPERTY",
                    "origin": "READER", "declared_by_recorded": True, "studio_profile_id": "CAND_TEST_GATE",
-                   "studio_spec_marker": "reg-translation-studio/controles", "studio_spec_version": 3},
+                   "studio_spec_marker": "reg-translation-studio/controles",
+                   "studio_spec_version": spec_version if declared_version is None else declared_version},
         "stage": stage, "mode": mode,
-        "invocation": {"kind": "STUDIO_CONTROL_FILE_V3", "args": [],
+        "invocation": {"kind": kind or f"STUDIO_CONTROL_FILE_V{spec_version if declared_version is None else declared_version}",
+                       "args": [],
                        "view": "reg-translation-studio/journal/1+vue-de-porte",
                        "attribution": "CANDIDATE_KEY_ONLY", "max_duration_ms": max_duration_ms},
         "inputs": [{"name": "synthetic payload", "availability": "ADDED_IN_5_8_DEV"}],
@@ -380,3 +389,63 @@ def test_without_a_gate_nothing_changes():
     result = admit(gov, "k1")
     assert "control_gate" not in result and "escalation_requested" not in result
     assert control_entries(gov) == []
+
+
+# --- Contract 0.3-projet: Studio v8 control files (SPEC version 4) ---------
+
+SCHEMAS = Path(__file__).resolve().parent.parent / "tenir_governance" / "controls" / "schemas"
+
+
+def test_contract_02_schema_stays_the_frozen_one():
+    data = (SCHEMAS / "contrat-porte-0.2-projet.schema.json").read_bytes()
+    assert sha(data) == "346828ba469dfd096b162e95c77c1d0ff3ae23bf45dedb7e7a57cf8c704aef21"
+
+
+@pytest.mark.parametrize("spec_version", [3, 4])
+def test_contract_03_loads_a_spec_3_or_4_file_and_enforces(tmp_path, spec_version):
+    gov = governor(gate(tmp_path, "flag_by_payload", contract_version="0.3-projet", spec_version=spec_version))
+    result = admit(gov, "k1", payload={"invoice": "k1", "flag": "failing"})
+    assert result["composed_decision"] == "HOLD"
+    assert result["control_gate"][0]["outcome"] == "HOLD" and result["control_gate"][0]["enforced"] is True
+    assert admit(gov, "k2")["control_gate"][0]["outcome"] == "NO_OBJECTION"
+
+
+@pytest.mark.parametrize("contract_version, spec_version, declared, kind, code", [
+    ("0.2-projet", 4, 3, None, "STUDIO_FORMAT"),               # 0.2 binds SPEC 3 only
+    ("0.2-projet", 4, 4, None, "CONTRACT_SCHEMA"),             # 0.2 cannot declare 4
+    ("0.3-projet", 4, 3, None, "STUDIO_FORMAT"),               # declared 3, file says 4
+    ("0.3-projet", 3, 4, None, "STUDIO_FORMAT"),               # declared 4, file says 3
+    ("0.3-projet", 4, None, "STUDIO_CONTROL_FILE_V3", "CONTRACT_SCHEMA"),  # kind must match version
+    ("0.3-projet", 3, None, "STUDIO_CONTROL_FILE_V4", "CONTRACT_SCHEMA"),
+    ("0.3-projet", 5, None, "STUDIO_CONTROL_FILE_V4", "CONTRACT_SCHEMA"),  # no SPEC 5
+    ("0.5-projet", 3, None, None, "CONTRACT_SCHEMA"),          # unknown contract version
+])
+def test_contract_versions_bind_only_their_spec_versions(tmp_path, contract_version, spec_version, declared, kind, code):
+    paths = write_gate(tmp_path, "flag_by_payload", contract_version=contract_version, spec_version=spec_version,
+                       declared_version=declared, kind=kind)
+    with pytest.raises(ContractError) as info:
+        GateContract.load(*paths)
+    assert info.value.code == code
+
+
+def test_a_control_that_observes_nothing_holds_as_on_missing_input_says(tmp_path):
+    # Finding of the v8 coverage thread (2026-12-24): AUCUNE_OBSERVATION used to give NO_OBJECTION,
+    # although every contract says on_missing_input = HOLD.
+    gov = governor(gate(tmp_path, "observe_nothing", contract_version="0.3-projet", spec_version=4))
+    result = admit(gov, "k1")
+    ev = result["control_gate"][0]
+    assert ev["verdict"] == "AUCUNE_OBSERVATION" and ev["outcome"] == "HOLD" and ev["error"] == "NO_OBSERVATION"
+    assert result["composed_decision"] == "HOLD"
+
+
+def test_a_control_that_answers_sans_objet_holds(tmp_path):
+    gov = governor(gate(tmp_path, "sans_objet", contract_version="0.3-projet", spec_version=4))
+    ev = admit(gov, "k1")["control_gate"][0]
+    assert ev["verdict"] == "SANS_OBJET" and ev["outcome"] == "HOLD" and ev["error"] == "NOT_APPLICABLE"
+
+
+@pytest.mark.parametrize("to_review, expected", [("ESCALATE", "ESCALATE"), ("HOLD", "HOLD")])
+def test_a_line_without_a_key_counts_against_the_candidate(tmp_path, to_review, expected):
+    gov = governor(gate(tmp_path, "keyless_review", contract_version="0.3-projet", spec_version=4, to_review=to_review))
+    ev = admit(gov, "k1")["control_gate"][0]
+    assert ev["outcome"] == expected and ev["candidate_lines"][0]["code"] == "TEST_NEVER_SEEN"

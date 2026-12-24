@@ -2979,7 +2979,7 @@ class DualKernelGovernor:
                         attestation=(f"provider outcome FAILED; reference="
                                      f"{prov_result.provider_reference or '-'}; "
                                      f"error={prov_result.error or '-'}"),
-                        attested_at=_utc_now_iso(),
+                        attested_at=self._now_iso(),
                     ).verified("provider-channel"),
                     runtime_channel=True,
                 )
@@ -3033,6 +3033,14 @@ class DualKernelGovernor:
                 "provider_latency_ms": prov_result.latency_ms,
                 "reason": "Provider returned UNKNOWN — reconciliation required.",
             }
+
+    def _now_iso(self) -> str:
+        """X7: the deployment's runtime clock as ISO 8601 UTC (system time when none)."""
+        return _utc_now_iso() if self.clock is None else utc_isoformat(self.clock)
+
+    def _now_epoch(self) -> float:
+        """X7: the deployment's runtime clock as epoch seconds, for τ_K (system time when none)."""
+        return _utc_now_epoch() if self.clock is None else datetime.fromisoformat(utc_isoformat(self.clock)).timestamp()
 
     def _run_control_gate(self, stage: str, candidate: dict, passage_id: str) -> GateReport | None:
         """Evaluate the gate's contracts of ``stage`` for one candidate; ledger each outcome.
@@ -3294,7 +3302,7 @@ class DualKernelGovernor:
                                 source="provider-reconciliation",
                                 attestation=(f"reconciliation outcome FAILED; reference="
                                              f"{recon.provider_reference or '-'}"),
-                                attested_at=_utc_now_iso(),
+                                attested_at=self._now_iso(),
                             ).verified("provider-reconciliation-channel"),
                         )
                     except (ValueError, RuntimeError):
@@ -4393,7 +4401,7 @@ class DualKernelGovernor:
                             idem_key, OperationState.RESERVED,
                             hold_record_changes={
                                 "exit_reason": "resolved",
-                                "resolved_at": _utc_now_iso(),
+                                "resolved_at": self._now_iso(),
                             },
                             admission_terms=self._admission_terms(composed_decision),
                         )
@@ -4840,7 +4848,7 @@ class DualKernelGovernor:
                 OperationState.HOLD, OperationState.ESCALATED, OperationState.RESERVED,
             )
         if record.state in (OperationState.HOLD, OperationState.ESCALATED):
-            return _utc_now_epoch() >= deadline
+            return self._now_epoch() >= deadline
         if record.state == OperationState.RESERVED and hold.exit_reason == "resolved":
             if not hold.resolved_at:
                 return True
@@ -5029,7 +5037,7 @@ class DualKernelGovernor:
             try:
                 hold_start = datetime.fromisoformat(record.hold_record.hold_start) if record.hold_record.hold_start else None
                 if hold_start:
-                    now = datetime.now(timezone.utc)
+                    now = datetime.fromisoformat(self._now_iso())
                     hold_duration = (now - hold_start).total_seconds()
                     if record.hold_record.is_escalated and record.hold_record.escalated_at:
                         esc_start = datetime.fromisoformat(record.hold_record.escalated_at)
