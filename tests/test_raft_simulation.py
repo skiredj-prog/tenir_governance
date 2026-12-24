@@ -148,3 +148,33 @@ def test_one_link_that_stays_down_does_not_stop_the_cluster(calm):
     assert _leader(calm, members) is between
     for member in members:
         assert _answered(calm, member)
+
+
+def test_a_member_far_behind_may_not_rejoin_without_prevote():
+    """A documented liveness limitation of the engine, not a loss of safety.
+
+    The engine has no pre-vote extension. A member that fell far behind during
+    a fault and must receive a snapshot to catch up will, if it times out
+    before it has caught up, raise its term and stand for election. It cannot
+    win (its log is behind, so the others refuse it), but its higher term makes
+    the leader step down for a new election, and the member repeats this and
+    never finishes catching up. The healthy majority keeps committing, so the
+    cluster stays available. Seed 2262 reproduces it.
+
+    This test pins that the only failure on this seed is the simulation's
+    stricter demand that *all three* members confirm a read once the faults are
+    over, and that every safety invariant still held throughout the run. See
+    ``docs/RAFT_PEER_PROTOCOL_V1.md`` (Known limitations). If a later change
+    adds pre-vote, this seed should pass and this test should be revisited.
+    """
+    with pytest.raises(Violation) as caught:
+        simulate(2262)
+    message = str(caught.value)
+    # The failure is the post-fault healing check, which needs every member.
+    assert "answer after the faults have ended" in message
+    # It is not any of the safety invariants the judge checks on every step.
+    for safety in (
+        "two leaders", "committed entry", "differ", "I8 does not hold",
+        "acknowledged operation is lost", "another store", "position",
+    ):
+        assert safety not in message

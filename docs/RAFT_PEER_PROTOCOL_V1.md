@@ -191,6 +191,12 @@ python tests/raft_campaign.py --seconds 120
 
 Results are not recorded here, because they are only valid for the commit they were obtained on.
 
+## Known limitations
+
+**A member that falls far behind may not rejoin, and meanwhile unsettles the leader.** The consensus engine has no pre-vote extension. A member that has fallen behind — for example one isolated during a long fault, which must receive a snapshot to catch up — will, if it times out before it has caught up, raise its term and stand for election. It cannot be elected, because its log is behind and the up-to-date-log rule makes the others refuse it; but its higher term makes the current leader step down for the time of a new election, and the member keeps timing out and repeating this, interrupted each time before it finishes catching up. The healthy majority keeps committing throughout, so the cluster stays available; the member that is behind, however, may never rejoin.
+
+The deterministic simulation reproduces this at seed 2262: over the recovery window the two other members keep committing while the third stays at its old position and the term climbs without bound. **This is a liveness limitation, not a loss of safety.** Across the run no two members lead the same term, no committed entry differs between members, and reserved + committed ≤ capacity holds throughout; only the simulation's stricter expectation that *all three* members confirm a read once the faults are over is not met (`tests/test_raft_simulation.py::test_a_member_far_behind_may_not_rejoin_without_prevote`). The standard remedy is the pre-vote extension — a candidate first asks whether it could win, without raising its term. Adding it is a change to the consensus engine, so it is left to the independent review rather than made here.
+
 ## What closing FM-20 still takes
 
 1. **An independent review** of the replacement transport, and of peer authentication and key rotation. The code above was written with the help of an AI system and reviewed by its authors only.
