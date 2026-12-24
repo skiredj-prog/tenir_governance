@@ -395,7 +395,7 @@ result = client.adjudicate(
 print(result.to_business_payload())
 ```
 
-The monitoring client computes S, its trajectory and a CES state, and returns a disposition. It does not reserve budget, govern a dispatch or apply the 5.7.6 controls. Pass `operating_mode="ENFORCE"` to obtain `block` instead of `allow_with_intended_block`.
+The monitoring client computes S, its trajectory and a CES state, and returns a disposition. It does not reserve budget, govern a dispatch or apply the controls of the composition governor (5.7.6 and 5.7.7). Pass `operating_mode="ENFORCE"` to obtain `block` instead of `allow_with_intended_block`.
 
 ---
 
@@ -447,17 +447,21 @@ A ledger does not, by itself, prove that a policy was correct, that an input was
 
 Test counts belong to a run, a test selection, a platform and a source revision; they are not universal release guarantees.
 
+* **Release run of 5.7.7** ([run 49710533380](https://github.com/skiredj-prog/tenir_governance/actions/runs/49710533380), tagged checkout `a959dc3`, Python 3.12.16, `.[api,test,raft]`): Raft integration suite 81 passed, 0 skipped; full suite 1686 passed. The Raft suite overlaps the full suite: do not add the two counts.
+* **Distribution files of 5.7.7 on PyPI:** wheel SHA-256 `a3695dacd8b87f49b2de2e0e9a03ce58f0937ae694d73ee95c115965871e25d8`; sdist SHA-256 `dd3dab5ff2962b479a343a4f93b3facac562a3b2c5fed529d3cde2e8e85ef78e`.
+* **From the published 5.7.7 sdist** (unpacked, Python 3.12, `.[api,test,raft]`, 2026-12-24): 1685 of 1686 pass. As in 5.7.6, the sdist does not ship `docs/agentic-governance-guide.md`, which `tests/test_guide_examples.py` reads; a `MANIFEST.in` that includes it is proposed for the next release.
+
 * **Release run of 5.7.6** ([run 44830243402](https://github.com/skiredj-prog/tenir_governance/actions/runs/44830243402), tagged checkout `1881c90`, Python 3.12.16, `.[api,test,raft]`): Raft integration suite 81 passed; full suite 1457 passed. The Raft suite overlaps the full suite: do not add the two counts.
-* **From the published sdist:** 1456 of 1457 pass. The sdist does not ship `docs/agentic-governance-guide.md`, which `tests/test_guide_examples.py` reads.
-* **Distribution files on PyPI:** wheel SHA-256 `dd1fe76b0d725484bc67a280204cad337dc4997e0e59fc2423a4615ca4d87791`; sdist SHA-256 `5bddd63cded2cd2e7f4b71399083086a5cc92622d85d4db81a427ea1b4c67a71`.
+* **From the published 5.7.6 sdist:** 1456 of 1457 pass. The sdist does not ship `docs/agentic-governance-guide.md`, which `tests/test_guide_examples.py` reads.
+* **Distribution files of 5.7.6 on PyPI:** wheel SHA-256 `dd1fe76b0d725484bc67a280204cad337dc4997e0e59fc2423a4615ca4d87791`; sdist SHA-256 `5bddd63cded2cd2e7f4b71399083086a5cc92622d85d4db81a427ea1b4c67a71`.
 * **Python versions:** the release workflow runs Python 3.12 and the CI gate on `main` runs Python 3.11. Python 3.10 is supported by the package metadata but not exercised by CI.
 
 * **Pinned replay of this source line** (commit `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11`, CPython 3.12.3, hash-pinned dependencies, extras `api,r5,test,raft,ep02`, 2026-12-13): full suite **1 686 passed, 0 failed, 0 skipped**; coverage of the delta since `940864d` 244 of 246 statements, the two uncovered lines being `tenir_governance/composition/governor.py:4204` and `tenir_governance/deployment_safety.py:32`. The repository CI on that commit reports all its checks successful. None of this is a qualification: see "Measured state of 5.7.7" above.
 
-To repeat the **5.7.6** test selection, use its published tag. The pinned 5.7.7 replay above used a different revision and set of extras.
+To repeat a release test selection, use its published tag (`v5.7.7` or `v5.7.6`). The pinned replay of `21499b3` above used a different revision and set of extras.
 
 ```bash
-git checkout v5.7.6
+git checkout v5.7.7
 python -m pip install -e ".[api,test,raft]"
 python -m pytest tests/test_raft_backend.py -q
 python -m pytest tests/ -q
@@ -465,7 +469,7 @@ python -m pytest tests/ -q
 
 These commands exercise the tagged checkout; they do not produce a production-readiness certificate. Record PASS/FAIL/SKIP, JUnit output, selected test paths, operating system and Python version before publishing any count. If coverage is needed, execute and archive a **separately configured** coverage run, naming its omitted paths, measured package and exact source SHA.
 
-Older statements of 733 tests or 96% statement coverage are **not** measurements of 5.7.6 and should not be carried forward.
+Older statements of 733 tests or 96% statement coverage are **not** measurements of 5.7.6 or 5.7.7 and should not be carried forward.
 
 ---
 
@@ -486,7 +490,7 @@ Conformance to these checks should not be interpreted as proof of organizational
 
 # Experimental and Historical Components
 
-The repository contains components from earlier R4/R5 development stages and experimental runtime work. They are **not in the PyPI package** and do not carry the 5.7.6 controls:
+The repository contains components from earlier R4/R5 development stages and experimental runtime work. They are **not in the PyPI package** and do not carry the controls of the published 5.7.6 and 5.7.7:
 
 * `r4/`: R4 monitoring components;
 * `r5_hardened/`, `r5_wired/`: R5 hardened runtime and integration layer, including VPS runtime surfaces, NSL grammar and graph integrations;
