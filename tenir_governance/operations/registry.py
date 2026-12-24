@@ -44,6 +44,7 @@ from uuid import uuid4
 
 from .payload_binding import EMPTY_PAYLOAD_HASH
 from .file_lock import acquire_file_lock
+from ..runtime_clock import utc_isoformat
 
 
 
@@ -353,6 +354,13 @@ class OperationRecord:
     amount: float = 0.0
     resource_id: str = ""
     state: OperationState = OperationState.CREATED
+    # 5.8 development line (candidate requirement X7): written by the
+    # registry with the deployment's runtime clock, ISO 8601 in UTC.
+    # created_at: when the registry accepted the record (register()).
+    # updated_at: when its state last changed; other writes to the record
+    # (budget flags, acknowledgements, commit gate) do not move it.
+    # Values supplied by a caller are replaced at registration. Empty in
+    # records written by 5.7.7 and earlier, which never filled them.
     created_at: str = ""
     updated_at: str = ""
     # The composed decision that authorized this operation
@@ -408,6 +416,11 @@ class OperationRecord:
     # and how each was acknowledged at dispatch (condition -> statement).
     flag_conditions: list[str] = field(default_factory=list)
     flag_conditions_met: dict | None = None
+    # 5.8 development line (X7): every state the record entered, in order,
+    # with the time the registry recorded it: [{"state": ..., "at": ...}].
+    # The first entry is the registration (state "created"). Appended last
+    # to keep the positional constructor contract.
+    state_history: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -465,10 +478,14 @@ class DurableOperationRegistry:
     exactly one succeeds. The other gets (False, current_state).
     """
 
-    def __init__(self, store_path: str | None = None, *, quarantine_release_verifier=None):
+    def __init__(self, store_path: str | None = None, *, quarantine_release_verifier=None,
+                 clock=None):
         self._lock = threading.Lock()
         self._records: dict[str, OperationRecord] = {}
         self._store_path = store_path
+        # 5.8 development line (X7): the runtime clock that stamps
+        # created_at, updated_at and state_history (None: system time, UTC).
+        self._clock = clock
         # In-memory registries need only process-local serialization. Durable
         # backend settlement explicitly requires the file-backed lock below.
         self._local_settlement_locks: dict[str, threading.Lock] = {}
@@ -528,6 +545,12 @@ class DurableOperationRegistry:
         In production, replace this with a database transaction (which
         handles all of this internally).
         """
+        # Declared limit (5.7.7 candidate, author's decision of 2026-11-23,
+        # 11:22 UTC): the file store is rewritten in full at every transition,
+        # so the cost of a transition grows with the number of records
+        # (measured 2026-11-23: 0.95 s per HOLD at 1000 records, 1.38 MB).
+        # Declared in 5.7.7, to be corrected in 5.8.0 (incremental or
+        # append-only store); no change here.
         if self._store_path:
             data = {k: v.to_dict() for k, v in self._records.items()}
             directory = os.path.dirname(os.path.abspath(self._store_path))
@@ -549,6 +572,23 @@ class DurableOperationRegistry:
             finally:
                 if os.path.exists(tmp):
                     os.unlink(tmp)
+
+    @property
+    def clock(self):
+        """The runtime clock that stamps records (None: system time, UTC)."""
+        return self._clock
+
+    def all_records(self) -> list[OperationRecord]:
+        """Every record, in registration order, as copies (5.8 development line).
+
+        Read under the registry lock after one reload from the durable store,
+        so the list is one state of the registry. The records are copies:
+        changing them changes nothing in the registry.
+        """
+        with self._lock:
+            if self._store_path and os.path.exists(self._store_path):
+                self._load()
+            return [OperationRecord.from_dict(r.to_dict()) for r in self._records.values()]
 
     def _lock_file(self):
         """Acquire a cross-process exclusive lock on the store file.
@@ -905,6 +945,11 @@ class DurableOperationRegistry:
                     )
                 if record.idempotency_key in self._records:
                     return False
+                # X7 (5.8 development line): the registry stamps the record.
+                now = utc_isoformat(self._clock)
+                record.created_at = now
+                record.updated_at = now
+                record.state_history = [{"state": record.state.value, "at": now}]
                 self._records[record.idempotency_key] = record
                 self._persist()
                 return True
@@ -1125,11 +1170,18 @@ class DurableOperationRegistry:
                 if changes and record.hold_record is None:
                     return False, prev_state
 
+                # X7: read the clock before any change, so a clock that
+                # refuses to stamp leaves the record untouched.
+                now = utc_isoformat(self._clock)
                 previous_hold_record = record.hold_record
                 previous_claimed_by = record.dispatch_claimed_by
                 previous_terms = (record.composed_decision, list(record.flag_conditions),
                                   record.flag_conditions_met)
+                previous_updated_at = record.updated_at
+                previous_history = list(record.state_history)
                 record.state = new_state
+                record.updated_at = now
+                record.state_history = previous_history + [{"state": new_state.value, "at": now}]
                 if hold_record is not None:
                     record.hold_record = hold_record
                 elif changes:
@@ -1153,6 +1205,8 @@ class DurableOperationRegistry:
                         self._load()
                     else:
                         record.state = prev_state
+                        record.updated_at = previous_updated_at
+                        record.state_history = previous_history
                         record.hold_record = previous_hold_record
                         record.dispatch_claimed_by = previous_claimed_by
                         (record.composed_decision, record.flag_conditions,

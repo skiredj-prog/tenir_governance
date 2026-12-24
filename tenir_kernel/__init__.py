@@ -11,4 +11,4 @@ __all__ = [
     "TenirKernel",
 ]
 
-__version__ = "5.7.6"
+__version__ = "5.8.0-dev.0"

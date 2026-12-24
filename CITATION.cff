@@ -6,16 +6,30 @@ abstract: >
   TENIR-Gov is an open-source governance middleware positioned between
   decision-producing AI agents and downstream execution environments.
   Organized as a two-tier architecture (tenir-kernel + tenir_governance),
-  it combines neuro-symbolic intent validation, graph-based policy evaluation,
-  deterministic admissibility computation (S = K / (P × V + ε)), and
-  cryptographically verifiable Merkle-based audit logging to provide
+  it combines deterministic admissibility computation (S = K / (P × V + ε)),
+  policy evaluation and a hash-chained decision ledger to provide
   model-independent governance for AI-enabled operational systems.
-  The 5.7.6 release builds on the published 5.7.0 release (the 5.7.5
-  candidate was merged but not published), adding fail-closed hardening
-  for the single-host pilot line: authenticated non-execution attestations,
-  enforced FLAG conditions and mandate re-validation at dispatch. Raft
-  remains restricted to development/test loopback nodes while FM-20 is open.
-version: "5.7.6"
+  Neuro-symbolic intent validation, graph-based policy evaluation and
+  Merkle structures with inclusion proofs belong to the R5 server in the
+  repository, which is not part of the published distribution.
+  5.7.7 is released under the tag v5.7.7 and distributed on PyPI; it has no
+  Zenodo archive of its own, so no version DOI, and the DOI below identifies
+  the version series, not this release. Cite the tag, or the exact commit
+  measured. The 5.7.7 source line
+  builds on the published 5.7.6 release, continuing the
+  fail-closed hardening of the single-host pilot line: the composition client
+  requires a declared τ_K, an absent mandatory measure holds unless a
+  conclusive veto governs, and the governor checks each measurement against
+  its declared domain. Very large integers may raise OverflowError during
+  validation. In the decision ledger, appending and verifying run under one
+  lock; its public entries list is not protected, so a direct write to that
+  list still forks the chain. The ledger is verified in full by default
+  under the quarantine gate before each governor dispatch claim in this process.
+  Raft remains restricted to development/test loopback nodes while FM-20 is
+  open.
+# 5.7.7 is published on PyPI under the tag v5.7.7; it has no Zenodo archive,
+# so no version DOI of its own.
+version: "5.7.7"
 license: Apache-2.0
 repository-code: "https://github.com/skiredj-prog/tenir_governance"
 doi: 10.5281/zenodo.21264802

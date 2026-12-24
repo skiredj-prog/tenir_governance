@@ -1,0 +1,11 @@
+# The test suite travels in the source distribution, so the files it reads
+# must travel with it. tests/test_guide_examples.py executes every Python
+# block of this guide; without the guide the suite fails from an unpacked
+# sdist with FileNotFoundError, as it did for 5.7.6 and 5.7.7.
+include docs/agentic-governance-guide.md
+include CHANGELOG.md
+include CITATION.cff
+# The 5.8 development line vendors the Translation Studio journal schema for
+# tests/test_x7_runtime_timestamps.py, which reads it at import time: without
+# it, collection of the suite from an unpacked sdist stops on FileNotFoundError.
+include tests/fixtures/studio/journal-v1.schema.json

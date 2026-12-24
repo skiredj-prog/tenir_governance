@@ -91,7 +91,23 @@ from tenir_governance.composition import CompositionPolicy
 # acknowledged at dispatch. The demo declares one condition and acknowledges it.
 DEMO_FLAG_CONDITIONS = ("human supervision of the demo run",)
 DEMO_FLAG_ACK = {"human supervision of the demo run": "operator watching the console"}
-DEMO_POLICY = CompositionPolicy(flag_conditions=DEMO_FLAG_CONDITIONS)
+
+# 5.7.7: the composition client refuses to construct without a declared tau_K
+# (R11, option C). One hour is a value chosen for this console demo; it is not
+# an SLA and nothing should be derived from it. A deployment measures its own.
+DEMO_TAU_K_SECONDS = 3600.0
+DEMO_TAU_K_SOURCE = "demo value, not an SLA: console walkthrough only"
+
+# 5.7.7: irreversibility_materiality is a mandatory measure. Omitted, it is an
+# unknown measure and every attempt below would be held. The demo declares the
+# value it stands by for a reversible synthetic payment.
+DEMO_IRREVERSIBILITY = 0.0
+
+DEMO_POLICY = CompositionPolicy(
+    flag_conditions=DEMO_FLAG_CONDITIONS,
+    hold_tau_k_seconds=DEMO_TAU_K_SECONDS,
+    hold_tau_k_source=DEMO_TAU_K_SOURCE,
+)
 
 ok("Imports successful")
 
@@ -114,6 +130,7 @@ p = Passage(agent_id="alice", action_type="payment", amount=10.0)
 result = client.adjudicate(
     p, pressure=0.2, velocity=0.2, capacity=0.9,
     authority=0.9, context_fit=0.9, evidence_quality=0.9, option_space=0.9,
+    irreversibility_materiality=DEMO_IRREVERSIBILITY,
     resource_id="budget", amount=10.0,
 )
 
@@ -161,6 +178,7 @@ step("Re-submitting the same passage (same idempotency key)...")
 result2 = client.adjudicate(
     p, pressure=0.2, velocity=0.2, capacity=0.9,
     authority=0.9, context_fit=0.9, evidence_quality=0.9, option_space=0.9,
+    irreversibility_materiality=DEMO_IRREVERSIBILITY,
     resource_id="budget", amount=10.0,
 )
 
@@ -307,6 +325,7 @@ p_mem = Passage(agent_id="bob", action_type="payment", amount=15.0)
 client_mem.adjudicate(
     p_mem, pressure=0.2, velocity=0.2, capacity=0.9,
     authority=0.9, context_fit=0.9, evidence_quality=0.9, option_space=0.9,
+    irreversibility_materiality=DEMO_IRREVERSIBILITY,
     resource_id="budget_mem", amount=15.0,
 )
 detail(f"Adjudicated: state={client_mem.governor.registry.get(p_mem.idempotency_key).state}")
@@ -320,6 +339,7 @@ client_mem2.register_resource(Resource(resource_id="budget_mem", capacity=100.0)
 result_mem2 = client_mem2.adjudicate(
     p_mem, pressure=0.2, velocity=0.2, capacity=0.9,
     authority=0.9, context_fit=0.9, evidence_quality=0.9, option_space=0.9,
+    irreversibility_materiality=DEMO_IRREVERSIBILITY,
     resource_id="budget_mem", amount=15.0,
 )
 detail(f"Re-adjudication:     {result_mem2['composed_decision']}")
@@ -346,6 +366,7 @@ p_p = Passage(agent_id="carol", action_type="payment", amount=25.0)
 client_p1.adjudicate(
     p_p, pressure=0.2, velocity=0.2, capacity=0.9,
     authority=0.9, context_fit=0.9, evidence_quality=0.9, option_space=0.9,
+    irreversibility_materiality=DEMO_IRREVERSIBILITY,
     resource_id="budget_p", amount=25.0,
 )
 detail(f"Adjudicated: state={client_p1.governor.registry.get(p_p.idempotency_key).state}")
@@ -358,6 +379,7 @@ client_p2.register_resource(Resource(resource_id="budget_p", capacity=100.0))
 result_p2 = client_p2.adjudicate(
     p_p, pressure=0.2, velocity=0.2, capacity=0.9,
     authority=0.9, context_fit=0.9, evidence_quality=0.9, option_space=0.9,
+    irreversibility_materiality=DEMO_IRREVERSIBILITY,
     resource_id="budget_p", amount=25.0,
 )
 detail(f"Re-adjudication:     {result_p2['composed_decision']}")
@@ -398,6 +420,7 @@ p5 = Passage(agent_id="dave", action_type="payment", amount=30.0)
 client_t.adjudicate(
     p5, pressure=0.2, velocity=0.2, capacity=0.9,
     authority=0.9, context_fit=0.9, evidence_quality=0.9, option_space=0.9,
+    irreversibility_materiality=DEMO_IRREVERSIBILITY,
     resource_id="budget_t", amount=30.0,
 )
 
