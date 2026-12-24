@@ -4,7 +4,9 @@
 
 - **The source distribution now carries the files the test suite reads.** `tests/test_guide_examples.py` executes every Python block of `docs/agentic-governance-guide.md`, but no `MANIFEST.in` existed, so the sdist shipped the tests without the guide: run from an unpacked 5.7.6 or 5.7.7 sdist the suite reported one failure, `FileNotFoundError` on that path, with nothing wrong in the code. The guide, this changelog and `CITATION.cff` now travel with the sdist. Published wheels and the published 5.7.7 distribution are unchanged; this takes effect in the next release's artifacts.
 
-## [5.7.7] — 2026-12-15 — Single-host technical release with bounded guarantees, not REG-qualified
+## [5.7.7] — 2026-12-16 — Single-host technical release with bounded guarantees, not REG-qualified
+
+Tagged `v5.7.7` on `a959dc3` and published on PyPI on 2026-12-16. The release changes were merged on `main` on 2026-12-15 (`3963a96`).
 
 The [three exclusions for the default governor](docs/5.7.7-scope.md) cover
 authorization expiry, independently signed decision receipts and a bound on

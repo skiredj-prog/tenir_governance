@@ -28,7 +28,7 @@ It does not replace an LLM, an identity system, an observability stack, a policy
 | **REG qualification** | On hold: a run of the REG v0.7.0 harness on the PyPI distribution (2026-11-22) did not reach a PASS | On hold. The 13 December run measured `21499b3` against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below |
 | **Upgrading** | 5.7.6 hardens 5.7.0 (the 5.7.5 candidate was merged but never published) and changes documented behaviour. Read "Upgrading from 5.7.5 (and from 5.7.0)" and "Scope, known limits and trust boundaries" in the [changelog](CHANGELOG.md), and the [threat model](docs/threat-model-v1.md) | Some 5.7.6 callers must change. The composition client requires a declared τ_K and its source at construction. Callers must also handle revised decisions and `InvalidArgumentError`. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading |
 
-**5.7.6 remains the commercial reference.** Publication, CI success and deployment qualification are distinct. With `TENIR_ENV=production`, the kernel API refuses to start unless `TENIR_DEPLOYMENT_MANIFEST` names a manifest that verifies against the installed version, and Raft must be disabled in that manifest.
+**5.7.7 is the commercial reference.** Publication, CI success and deployment qualification are distinct. With `TENIR_ENV=production`, the kernel API refuses to start unless `TENIR_DEPLOYMENT_MANIFEST` names a manifest that verifies against the installed version, and Raft must be disabled in that manifest.
 
 ### Measured state of 5.7.7
 
