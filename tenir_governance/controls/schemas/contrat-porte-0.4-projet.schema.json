@@ -526,6 +526,7 @@
           "additionalProperties": false,
           "required": [
             "id",
+            "candidate_property",
             "version",
             "state",
             "admission_act"
@@ -563,6 +564,11 @@
                   "pattern": "^[0-9a-f]{64}$"
                 }
               }
+            },
+            "candidate_property": {
+              "description": "La propriété candidate du Studio (CAND_*), égale à source.candidate_property du contrat ; id est celui des actes d'admission.",
+              "type": "string",
+              "minLength": 1
             }
           }
         },

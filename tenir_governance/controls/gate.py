@@ -441,6 +441,8 @@ class GateContract:
             ctl = act["control"]
             if ctl["control_id"] != contract["control_id"] or ctl["stage"] != contract["stage"]:
                 raise ContractError("ACT_SUBJECT", "the act names another control or stage")
+            if act["property"]["candidate_property"] != source["candidate_property"]:
+                raise ContractError("ACT_SUBJECT", "the act names another candidate property")
             if ctl["code_sha256"] != binding["code_sha256"]:
                 raise ContractError("ACT_SUBJECT", "the act binds another control file")
             if act["subject_sha256"] != subject_sha256(contract):
@@ -453,7 +455,7 @@ class GateContract:
         probe = loaded.evaluate(json.dumps(empty_view(loaded.stage), sort_keys=True).encode("utf-8"),
                                 "porte:aucune-operation")
         # On an empty view, observing nothing is the expected answer (NO_OBSERVATION is not a fault here).
-        if probe.error not in (None, "NO_OBSERVATION") or probe.verdict not in EMPTY_VIEW_VERDICTS:
+        if probe.error not in (None, "NO_OBSERVATION", "NOT_APPLICABLE") or probe.verdict not in EMPTY_VIEW_VERDICTS:
             raise ContractError("EMPTY_VIEW_RUN", f"one run on an empty view ended in verdict {probe.verdict!r}"
                                 f"{', error ' + probe.error + ': ' + probe.detail if probe.error else ''}")
         return loaded
@@ -529,13 +531,19 @@ class GateContract:
             # says on_missing_input = HOLD (const in every schema); before this, the gate read it
             # as NO_OBJECTION (finding of the v8 coverage thread, 2026-12-24).
             return refused("NO_OBSERVATION", "the control observed nothing in the view: on_missing_input HOLD", verdict)
+        if verdict == "SANS_OBJET":
+            # The control says the rule does not apply to this view. The gate cannot tell a rule that
+            # truly does not apply from an input it cannot see: fail closed (REG-ARCH, 2026-12-24).
+            return refused("NOT_APPLICABLE", "the control answered SANS_OBJET: the gate does not read it as no objection", verdict)
         mine, others = [], 0
         for kind in ("failing", "unreadable", "to_review"):
             lines = control.get(kind)
             if not isinstance(lines, list) or not all(isinstance(l, dict) for l in lines):
                 return refused("REPORT_FORMAT", f"{kind} is not a list of lines", verdict)
             for line in lines:
-                if line.get("key") == key:
+                # A line that names no key (a missing event, NEVER_SEEN) cannot be put on another
+                # operation: it counts against the candidate (REG-ARCH, 2026-12-24).
+                if line.get("key") == key or line.get("key") in (None, ""):
                     mine.append({"kind": kind, "code": str(line.get("code")),
                                  "reference": line.get("reference"), "other": line.get("other")})
                 else:

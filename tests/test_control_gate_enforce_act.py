@@ -28,7 +28,7 @@ def act_for(contract: dict, **over) -> dict:
         "decided_at": "2026-12-24T06:00:00Z", "decision_ref": "carte de test",
         "policy": {"ref": "POLITIQUE-ADMISSION-v0.1-projet.md", "sha256": POLICY_SHA},
         "scope": {"organisation": "projet de test", "property_family": "synthétique"},
-        "property": {"id": "CAND_TEST_PROPERTY", "version": "1", "state": "ADMITTED",
+        "property": {"id": "T-PROP", "candidate_property": "CAND_TEST_PROPERTY", "version": "1", "state": "ADMITTED",
                      "admission_act": {"id": "ACT-ADM-TEST-01", "sha256": ADM_SHA}},
         "control": {"control_id": contract["control_id"], "code_sha256": contract["binding"]["code_sha256"],
                     "contract_version": "0.4-projet", "stage": contract["stage"]},
@@ -126,6 +126,7 @@ def test_contracts_without_an_act_still_need_the_test_flag(tmp_path):
 @pytest.mark.parametrize("act_edit, contract_edit, code", [
     (lambda a: a["control"].update(code_sha256="2" * 64), None, "ACT_SUBJECT"),
     (lambda a: a["control"].update(stage="PRE_DISPATCH"), None, "ACT_SUBJECT"),
+    (lambda a: a["property"].update(candidate_property="CAND_OTHER"), None, "ACT_SUBJECT"),
     (lambda a: a.update(subject_sha256="3" * 64), None, "ACT_SUBJECT"),
     (None, lambda c: c["invocation"].update(max_duration_ms=4000), "ACT_SUBJECT"),   # contract changed after the act
     (lambda a: a.update(does_not_cover=["autre chose"]), None, "ACT_DOES_NOT_COVER"),

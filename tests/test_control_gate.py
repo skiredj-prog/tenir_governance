@@ -74,6 +74,8 @@ def main(argv):
         for e in effects:
             if not e.get("candidate"):
                 failing.append(line(e, "failing"))
+    elif behaviour == "keyless_review" and effects:
+        review.append({"key": None, "code": "TEST_NEVER_SEEN", "reference": None, "other": None})
     elif behaviour == "same_payload_hash":
         seen = {}
         for e in effects:
@@ -84,6 +86,8 @@ def main(argv):
                 seen[h] = e.get("provider_reference")
     verdict = ("ECART_OBSERVE" if failing else "LECTURE_INCOMPLETE" if unreadable else
                "A_EXAMINER" if review else "AUCUN_ECART_OBSERVE" if effects else "AUCUNE_OBSERVATION")
+    if effects and behaviour == "sans_objet":
+        verdict = "SANS_OBJET"
     if effects and behaviour == "unknown_verdict":
         verdict = "PEUT_ETRE"
     profile = "CAND_SOMEONE_ELSE" if (effects and behaviour == "wrong_profile") else PARAMS["profile_id"]
@@ -432,3 +436,16 @@ def test_a_control_that_observes_nothing_holds_as_on_missing_input_says(tmp_path
     ev = result["control_gate"][0]
     assert ev["verdict"] == "AUCUNE_OBSERVATION" and ev["outcome"] == "HOLD" and ev["error"] == "NO_OBSERVATION"
     assert result["composed_decision"] == "HOLD"
+
+
+def test_a_control_that_answers_sans_objet_holds(tmp_path):
+    gov = governor(gate(tmp_path, "sans_objet", contract_version="0.3-projet", spec_version=4))
+    ev = admit(gov, "k1")["control_gate"][0]
+    assert ev["verdict"] == "SANS_OBJET" and ev["outcome"] == "HOLD" and ev["error"] == "NOT_APPLICABLE"
+
+
+@pytest.mark.parametrize("to_review, expected", [("ESCALATE", "ESCALATE"), ("HOLD", "HOLD")])
+def test_a_line_without_a_key_counts_against_the_candidate(tmp_path, to_review, expected):
+    gov = governor(gate(tmp_path, "keyless_review", contract_version="0.3-projet", spec_version=4, to_review=to_review))
+    ev = admit(gov, "k1")["control_gate"][0]
+    assert ev["outcome"] == expected and ev["candidate_lines"][0]["code"] == "TEST_NEVER_SEEN"
