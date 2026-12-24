@@ -528,7 +528,7 @@
             "id",
             "version",
             "state",
-            "admission_act_ref"
+            "admission_act"
           ],
           "properties": {
             "id": {
@@ -536,15 +536,33 @@
               "minLength": 1
             },
             "version": {
-              "type": "string",
+              "type": [
+                "string",
+                "integer"
+              ],
               "minLength": 1
             },
             "state": {
               "const": "ADMITTED"
             },
-            "admission_act_ref": {
-              "type": "string",
-              "minLength": 1
+            "admission_act": {
+              "description": "L'acte G-03 (TESTABLE → ADMITTED) de la propriété, par son id et l'empreinte de l'acte (act_sha256, JSON canonique).",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "sha256"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
             }
           }
         },

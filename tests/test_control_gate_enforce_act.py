@@ -18,6 +18,7 @@ from tenir_governance.controls.gate import ContractError, act_sha256, contract_s
 from test_control_gate import admit, governor, write_gate
 
 POLICY_SHA = "0" * 64
+ADM_SHA = "4" * 64
 
 
 def act_for(contract: dict, **over) -> dict:
@@ -27,7 +28,8 @@ def act_for(contract: dict, **over) -> dict:
         "decided_at": "2026-12-24T06:00:00Z", "decision_ref": "carte de test",
         "policy": {"ref": "POLITIQUE-ADMISSION-v0.1-projet.md", "sha256": POLICY_SHA},
         "scope": {"organisation": "projet de test", "property_family": "synthétique"},
-        "property": {"id": "CAND_TEST_PROPERTY", "version": "1", "state": "ADMITTED", "admission_act_ref": "ACT-ADM-TEST-01"},
+        "property": {"id": "CAND_TEST_PROPERTY", "version": "1", "state": "ADMITTED",
+                     "admission_act": {"id": "ACT-ADM-TEST-01", "sha256": ADM_SHA}},
         "control": {"control_id": contract["control_id"], "code_sha256": contract["binding"]["code_sha256"],
                     "contract_version": "0.4-projet", "stage": contract["stage"]},
         "subject_sha256": subject_sha256(contract),
@@ -76,7 +78,7 @@ def test_schema_04_requires_an_act_exactly_when_enforce():
 def test_an_act_in_the_register_enforces_without_the_test_flag(tmp_path):
     paths, act = enforce_04(tmp_path)
     contract = GateContract.load(*paths)
-    gate = ControlGate([contract], admission_register={act["act_id"]: act_sha256(act)})
+    gate = ControlGate([contract], admission_register={act["act_id"]: act_sha256(act), "ACT-ADM-TEST-01": ADM_SHA})
     assert gate.demoted == {}
     gov = governor(gate)
     result = admit(gov, "k1", payload={"invoice": "k1", "flag": "failing"})
@@ -90,9 +92,15 @@ def test_an_act_in_the_register_enforces_without_the_test_flag(tmp_path):
 @pytest.mark.parametrize("register, reason", [
     ({}, "not in the register"),                                   # withdrawn, or never registered
     ({"ACT-ENF-TEST-01": "f" * 64}, "differs from the register's"),  # another act under the same id
+    ("enforce only", "ACT-ADM-TEST-01 is not in force"),           # property's admission withdrawn
+    ("bad property", "ACT-ADM-TEST-01 differs"),
 ])
 def test_an_act_not_in_force_returns_the_contract_to_shadow(tmp_path, register, reason):
-    paths, _ = enforce_04(tmp_path)
+    paths, act = enforce_04(tmp_path)
+    if register == "enforce only":
+        register = {act["act_id"]: act_sha256(act)}
+    elif register == "bad property":
+        register = {act["act_id"]: act_sha256(act), "ACT-ADM-TEST-01": "5" * 64}
     gate = ControlGate([GateContract.load(*paths)], admission_register=register)
     assert reason in gate.demoted["ENF_TEST_T"]
     result = admit(governor(gate), "k1", payload={"invoice": "k1", "flag": "failing"})

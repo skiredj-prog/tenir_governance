@@ -556,10 +556,11 @@ class ControlGate:
 
     def __init__(self, contracts: Iterable[GateContract], *, enforce_unadmitted: bool = False,
                  admission_register: dict | None = None):
-        """``admission_register``: act_id -> act digest (``act_sha256``), the ENFORCE acts in force
-        for this deployment, as the admission authority's register lists them (withdrawn acts are
-        not in it). An ENFORCE contract of version 0.4-projet whose act is in the register with the
-        same digest is enforced. One whose act is absent or differs returns to SHADOW (PA-10: a
+        """``admission_register``: act_id -> act digest (``act_sha256``), the acts in force for this
+        deployment, as the admission authority's register lists them (withdrawn acts are not in
+        it): ENFORCE acts and the G-03 admission acts of the properties they cite. An ENFORCE
+        contract of version 0.4-projet is enforced when the register holds both its act and its
+        property's admission act, each with the same digest. One whose act is absent or differs returns to SHADOW (PA-10: a
         withdrawn act, or a changed code or contract, ends ENFORCE) and says so in every
         evaluation. An ENFORCE contract that carries no act (0.2-projet, 0.3-projet) is refused
         unless ``enforce_unadmitted=True``, which stays for tests and pilots that say so.
@@ -576,14 +577,21 @@ class ControlGate:
                 continue
             c = contracts[i] = copy.copy(c)  # this gate's reading; the loaded contract is not changed
             act_id = c.enforce_act["act_id"]
-            if register.get(act_id) == c.act_sha256:
+            prop = c.enforce_act["property"]["admission_act"]
+            if register.get(act_id) == c.act_sha256 and register.get(prop["id"]) == prop["sha256"]:
                 c.enforce_act_id = act_id
             elif enforce_unadmitted:
                 continue
             else:
                 c.mode = SHADOW
-                c.demoted = (f"act {act_id} is not in the register of acts in force" if act_id not in register
-                             else f"act {act_id} differs from the register's (digest {c.act_sha256[:16]})")
+                if act_id not in register:
+                    c.demoted = f"act {act_id} is not in the register of acts in force"
+                elif register[act_id] != c.act_sha256:
+                    c.demoted = f"act {act_id} differs from the register's (digest {c.act_sha256[:16]})"
+                elif prop["id"] not in register:
+                    c.demoted = f"the property's admission act {prop['id']} is not in force"
+                else:
+                    c.demoted = f"the property's admission act {prop['id']} differs from the register's"
         if not enforce_unadmitted and any(c.mode == ENFORCE and not c.enforce_act_id for c in contracts):
             raise ContractError(
                 "ENFORCE_NOT_AUTHORIZED",
