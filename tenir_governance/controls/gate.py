@@ -4,11 +4,13 @@
 candidate, not admitted (``CANDIDAT_NON_ADMIS``, evidence ``NON_ETABLI``).
 
 What crosses from the Studio to the runtime (gate contract
-``reg-translation-studio/contrat-porte/0.2-projet``, schema vendored byte for
-byte in ``schemas/``):
+``reg-translation-studio/contrat-porte/0.3-projet``, or the earlier
+``0.2-projet``, schemas in ``schemas/``; 0.2-projet is vendored byte for byte
+from the frozen plan, 0.3-projet derives from it):
 
 1. the control file the Studio wrote (marker ``reg-translation-studio/controles``,
-   version 3), byte for byte, never rewritten;
+   version 3 under 0.2-projet; version 3 or 4, matching the contract's
+   ``invocation.kind``, under 0.3-projet), byte for byte, never rewritten;
 2. a gate contract that designates, in that file, the observation control to
    evaluate, the stage (PRE_ADMISSION or PRE_DISPATCH), the mode (SHADOW or
    ENFORCE), fixed arguments, a maximum duration, and the SHA-256 of the file,
@@ -62,10 +64,17 @@ from typing import Any, Iterable
 from ..runtime_clock import utc_isoformat, whole_second_utc
 from .journal import FORMAT, FORMAT_VERSION, ledger_views, operation_view, runtime_events
 
-CONTRACT_VERSION = "0.2-projet"
-CONTRACT_SCHEMA = "contrat-porte-0.2-projet.schema.json"
+CONTRACT_VERSION = "0.3-projet"
+CONTRACT_SCHEMA = "contrat-porte-0.3-projet.schema.json"
+# Each contract version the gate reads, with its schema and the Studio SPEC
+# versions it may bind. 0.2-projet stays readable for the contracts already
+# written; 0.3-projet adds SPEC version 4 (Translation Studio v8).
+CONTRACT_SCHEMAS = {
+    "0.2-projet": ("contrat-porte-0.2-projet.schema.json", (3,)),
+    "0.3-projet": ("contrat-porte-0.3-projet.schema.json", (3, 4)),
+}
 STUDIO_MARKER = "reg-translation-studio/controles"
-STUDIO_VERSION = 3
+STUDIO_VERSION = 3  # the version of contract 0.2-projet; see CONTRACT_SCHEMAS
 REPORT_FORMAT = "reg-translation-studio/essai"
 REPORT_VERSION = 2
 VIEW = "reg-translation-studio/journal/1+vue-de-porte"
@@ -109,8 +118,9 @@ def studio_parts(text: str) -> tuple[str, str]:
     return params[0], spec[0]
 
 
-def contract_schema() -> dict:
-    return json.loads(files("tenir_governance.controls").joinpath("schemas").joinpath(CONTRACT_SCHEMA)
+def contract_schema(version: str = CONTRACT_VERSION) -> dict:
+    name = CONTRACT_SCHEMAS[version][0]
+    return json.loads(files("tenir_governance.controls").joinpath("schemas").joinpath(name)
                       .read_text(encoding="utf-8"))
 
 
@@ -312,7 +322,10 @@ class GateContract:
             contract = json.loads(contract_bytes.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
             raise ContractError("CONTRACT_UNREADABLE", f"{type(exc).__name__}: {exc}") from None
-        errors = sorted(Draft202012Validator(contract_schema()).iter_errors(contract),
+        version = contract.get("contract_version") if isinstance(contract, dict) else None
+        if version not in CONTRACT_SCHEMAS:
+            raise ContractError("CONTRACT_SCHEMA", f"/contract_version: {version!r} is not one of {sorted(CONTRACT_SCHEMAS)}")
+        errors = sorted(Draft202012Validator(contract_schema(version)).iter_errors(contract),
                         key=lambda e: [str(p) for p in e.absolute_path])
         if errors:
             first = errors[0]
@@ -336,8 +349,11 @@ class GateContract:
             raise ContractError("STUDIO_FORMAT", "PARAMS or SPEC is not JSON") from None
         if not isinstance(params, dict) or not isinstance(spec, dict):
             raise ContractError("STUDIO_FORMAT", "PARAMS and SPEC must be JSON objects")
-        if spec.get("marker") != STUDIO_MARKER or spec.get("version") != STUDIO_VERSION:
-            raise ContractError("STUDIO_FORMAT", "SPEC is not a reg-translation-studio/controles version 3")
+        allowed = CONTRACT_SCHEMAS[version][1]
+        if spec.get("marker") != STUDIO_MARKER or spec.get("version") not in allowed:
+            raise ContractError("STUDIO_FORMAT", f"SPEC is not a reg-translation-studio/controles version in {list(allowed)}")
+        if spec.get("version") != source["studio_spec_version"]:
+            raise ContractError("STUDIO_FORMAT", "SPEC version differs from source.studio_spec_version")
         if params.get("profile_id") != source["studio_profile_id"]:
             raise ContractError("PROFILE_MISMATCH", "PARAMS.profile_id differs from source.studio_profile_id")
         if params.get("rule_id") != source["rule_id"] or params.get("rule_text_sha256") != source["rule_text_sha256"]:

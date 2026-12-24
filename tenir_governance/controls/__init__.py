@@ -4,7 +4,7 @@
 records (candidate requirement X7).
 
 ``gate``: the control gate. A Studio control file and its gate contract
-(``reg-translation-studio/contrat-porte/0.2-projet``) are verified at load
+(``reg-translation-studio/contrat-porte/0.3-projet``, or ``0.2-projet``) are verified at load
 and evaluated before admission (PRE_ADMISSION) or before dispatch
 (PRE_DISPATCH), in SHADOW or ENFORCE mode; the outcome can only take
 permission away.
