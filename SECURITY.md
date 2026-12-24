@@ -4,6 +4,9 @@
 
 | Version / Line                         | Supported | Notes |
 |----------------------------------------|-----------|-------|
+| 5.7.7 (published 2026-12-16, tag `v5.7.7`) | Conditional | Current release. Single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. Not REG-qualified, no independent review established. See [the release declaration](docs/5.7.7-release-declaration.md) and [what 5.7.7 excludes](docs/5.7.7-scope.md). |
+| 5.7.6 (published 2026-11-20, tag `v5.7.6`) | Conditional | Previous patch of the 5.7 line, same single-host boundaries. Under the rule below, security fixes go to 5.7.7. |
+| 5.7.5 | ❌ | Merged on `main` (`42513bf`) but never tagged or published. |
 | 5.7.0 (published 2026-10-24) | Conditional | Single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. No C3 multi-host or external exactly-once guarantee. |
 | 5.6.1 (published)                      | ✅        | Released 2026-10-20; Raft limited to declared development/test environments and loopback. |
 | 5.6.0 (published GitHub release)       | ⚠️ Limited | Experimental PySyncObj transport; FM-20 open; not approved for production or physical multi-host. |
@@ -16,19 +19,19 @@
 
 Only the latest patch release within a supported minor line receives security updates.
 
-The following commands install the published v5.7.0 distribution. Installation does not imply production suitability; configure the required manifest, durable store, security controls and environment independently:
+The following commands install the published 5.7.7 distribution. Installation does not imply production suitability; configure the required manifest, durable store, security controls and environment independently:
 
 ```bash
-pip install "tenir-governance==5.7.0"
+pip install "tenir-governance==5.7.7"
 # or with extras
-pip install "tenir-governance[api]==5.7.0"
-pip install "tenir-governance[r5]==5.7.0"
+pip install "tenir-governance[api]==5.7.7"
+pip install "tenir-governance[raft]==5.7.7"   # PySyncObj: development and test only (FM-20)
 ```
 
-### FM-20: Raft execution boundary (v5.6.1 and v5.7.0)
+### FM-20: Raft execution boundary (v5.6.1 through v5.7.7)
 
 PySyncObj uses pickle command serialization and has not been approved for
-production or physical multi-host use. The 5.6.1 released backend and the 5.7.0 source line require an
+production or physical multi-host use. The 5.6.1 released backend and the 5.7.x releases (5.7.0, 5.7.6, 5.7.7) require an
 explicit `TENIR_ENV=test` or `TENIR_ENV=development` and all node endpoints
 on loopback (`localhost`, `127.0.0.0/8`, or `::1`). Missing/production/staging
 environment declarations, multi-host scope, wildcard bindings and remote peer
@@ -136,9 +139,10 @@ Maintainers should enable **Trusted Publishing** (OIDC) from GitHub Actions to P
   - Budget coordinator remains in-process (`threading.Lock`). Cross-process budget safety is not provided by the registry alone.
   - **In-memory default (operation registry)**: If `store_path` is not provided, the registry is in-memory only. Idempotency claims are lost on restart. Use `require_persistence=True` or pass `store_path` in production.
 
-### Local Ledger (Hash Chain / Merkle)
+### Local Ledger (Hash Chain; Merkle in R5 only)
 
 - Provides **tamper evidence**, not resistance against a compromised host or administrator.
+- In the PyPI package, the governed path keeps a `HashChainedLedger`: SHA-256 links, no key, no signature, in process memory. Merkle structures and inclusion proofs exist only in the R5 server of this repository, which is not in the package.
 - Neo4j (when used) is a projection only; it is never the authoritative transition ledger.
 - External anchoring, peer replication, or consensus are out of scope.
 
@@ -165,7 +169,7 @@ No claim is made of resistance to a privileged attacker who can modify process m
 
 ## Deployment Recommendations
 
-1. **Pin versions** — Always install a specific release from PyPI (`tenir-governance==5.7.0`).
+1. **Pin versions** — Always install a specific release from PyPI (`tenir-governance==5.7.7`).
 2. **Network isolation** — Bind to localhost or a private interface; terminate TLS at a reverse proxy.
 3. **Secrets management** — Inject tokens and secrets via a secrets manager; never hard-code.
 4. **Least privilege** — Run under a dedicated low-privilege user; restrict filesystem permissions on ledger and registry store.

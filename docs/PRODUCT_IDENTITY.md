@@ -18,7 +18,7 @@ Use one current developer entry: [Getting started](GETTING_STARTED.md). Keep his
 
 ## Publication versus development
 
-The published release baseline is [`v5.7.0`, `47ef67e3efc5f3008896a7d88bebf929fa0a98f0`](https://github.com/skiredj-prog/tenir_governance/tree/47ef67e3efc5f3008896a7d88bebf929fa0a98f0). The consolidation starts from `092bb45ad375a769bed4c51c670f800a6b6b7671`: its differences from that release are documentation only. New onboarding code and subsequent migrations are development changes until included in an identified release. Installing PyPI 5.7.0 does not obtain those new changes.
+The current published release is [`v5.7.7`, `a959dc3d8f9492107bf77dc9343cc2ea0626e198`](https://github.com/skiredj-prog/tenir_governance/tree/a959dc3d8f9492107bf77dc9343cc2ea0626e198), on PyPI since 2026-12-16. The earlier published releases of the 5.7 line are [`v5.7.6`, `1881c90bb33a0cf1218df5381698c4e3c8dd4df2`](https://github.com/skiredj-prog/tenir_governance/tree/1881c90bb33a0cf1218df5381698c4e3c8dd4df2) (2026-11-20) and [`v5.7.0`, `47ef67e3efc5f3008896a7d88bebf929fa0a98f0`](https://github.com/skiredj-prog/tenir_governance/tree/47ef67e3efc5f3008896a7d88bebf929fa0a98f0) (2026-10-24); 5.7.5 was merged but never published. The identity consolidation described here started from `092bb45ad375a769bed4c51c670f800a6b6b7671`, whose differences from v5.7.0 were documentation only. Changes on `main` after a release are development changes until included in an identified release: installing a PyPI release obtains only what that release contains.
 
 Later experimental branches are separate subjects. Their tests, authority mechanisms or readiness labels do not describe the published package unless the exact implementation has been merged, packaged and checked. A branch name or aggregate passing-test count is insufficient provenance.
 
@@ -65,4 +65,4 @@ Before publishing current material, check that:
 - REG compatibility is described as planned until the named assessment has run.
 - A successful local demo is not presented as enterprise deployment qualification.
 
-The existing [deployment boundaries](DEPLOYMENT_BOUNDARIES_V5.7.0.md) and [post-release documentary status](POST_RELEASE_V5.7.0_DOCUMENTARY_STATUS.md) remain applicable to v5.7.0.
+The existing [deployment boundaries](DEPLOYMENT_BOUNDARIES_V5.7.0.md) and [post-release documentary status](POST_RELEASE_V5.7.0_DOCUMENTARY_STATUS.md) remain applicable to v5.7.0. For 5.7.7, read the [release declaration](5.7.7-release-declaration.md) and [what 5.7.7 excludes](5.7.7-scope.md).

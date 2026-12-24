@@ -1,4 +1,6 @@
-# Guide pratique — Composition deux-noyaux (v5.7.6)
+# Guide pratique — Composition deux-noyaux (v5.7.7)
+
+Ce guide décrit TENIR-Gov 5.7.7, publiée sur PyPI le 16 décembre 2026 (tag `v5.7.7`). Les mentions « depuis 5.7.x » situent l'apparition de chaque comportement ; 5.7.5 n'a jamais été publiée.
 
 **Profil :** agentic-governance-profile-v1.0.0
 **Compliance :** profile-bound
@@ -11,6 +13,8 @@ Ce guide montre comment utiliser la composition deux-noyaux : le moniteur de ris
 ## 1. Installation
 
 ```bash
+pip install "tenir-governance[api]==5.7.7"
+# ou, depuis une copie du dépôt :
 pip install -e ".[api]"
 ```
 
@@ -72,7 +76,7 @@ assert result["composed_decision"] == "FLAG"
 assert result["flag_conditions"] == ["revue humaine de l'effet sous 24 h"]
 ```
 
-Depuis 5.7.5, aucun axe non mesuré ne reçoit de valeur favorable. Un appel sans `authority`, `context_fit` ou `evidence_quality` (ou sans `pressure`, `velocity`, `capacity`) n'est pas admis. Depuis 5.7.7 (candidat non publié ; règle A du 23 novembre 2026, en attente de ratification), il est tenu (`HOLD`, réservation conservée), comme une mesure invalide, au lieu d'être refusé (`HARD_VETO` en 5.7.5 et 5.7.6) : l'absence d'une mesure n'est ni la preuve d'une violation ni celle d'une admissibilité. Un veto concluant que les mesures valides établissent seules garde la priorité (par exemple `authority=0.0`, qui est une mesure). Un tel HOLD est borné par le `τ_K` que la politique déclare (obligatoire pour tout déploiement via le client SDK depuis le candidat 5.7.7 ; voir « τ_K : aucun déploiement sans lui » ci-dessous) ; avec le gouverneur de bibliothèque construit sans `τ_K`, il reste ouvert jusqu'à sa résolution, et il n'immobilise aucun budget :
+Depuis 5.7.5, aucun axe non mesuré ne reçoit de valeur favorable. Un appel sans `authority`, `context_fit` ou `evidence_quality` (ou sans `pressure`, `velocity`, `capacity`) n'est pas admis. Depuis 5.7.7 (règle A du 23 novembre 2026, toujours en attente de ratification), il est tenu (`HOLD`, réservation conservée), comme une mesure invalide, au lieu d'être refusé (`HARD_VETO` en 5.7.5 et 5.7.6) : l'absence d'une mesure n'est ni la preuve d'une violation ni celle d'une admissibilité. Un veto concluant que les mesures valides établissent seules garde la priorité (par exemple `authority=0.0`, qui est une mesure). Un tel HOLD est borné par le `τ_K` que la politique déclare (obligatoire pour tout déploiement via le client SDK depuis 5.7.7 ; voir « τ_K : aucun déploiement sans lui » ci-dessous) ; avec le gouverneur de bibliothèque construit sans `τ_K`, il reste ouvert jusqu'à sa résolution, et il n'immobilise aucun budget :
 
 ```python
 p_missing = Passage(agent_id="alice", action_type="payment", amount=10.0)
@@ -83,7 +87,7 @@ assert "absent measure(s) authority" in r["scoring_rationale"]
 assert "authority" in r["declared_unmeasured"]
 ```
 
-Depuis 5.7.6, `option_space` compte aussi : sans lui, la preuve est insuffisante et l'opération est tenue (`HOLD`), jamais admise. Depuis le candidat 5.7.7, ce `HOLD` ne réserve rien : un appelant ne peut pas immobiliser un budget en omettant une mesure ; la réservation est prise à la ré-adjudication complète (`client.governor.resolve_hold`), sous I8 à ce moment :
+Depuis 5.7.6, `option_space` compte aussi : sans lui, la preuve est insuffisante et l'opération est tenue (`HOLD`), jamais admise. Depuis 5.7.7, ce `HOLD` ne réserve rien : un appelant ne peut pas immobiliser un budget en omettant une mesure ; la réservation est prise à la ré-adjudication complète (`client.governor.resolve_hold`), sous I8 à ce moment :
 
 ```python
 p_no_os = Passage(agent_id="alice", action_type="payment", amount=10.0)
