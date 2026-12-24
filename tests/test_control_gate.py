@@ -412,7 +412,7 @@ def test_contract_03_loads_a_spec_3_or_4_file_and_enforces(tmp_path, spec_versio
     ("0.3-projet", 4, None, "STUDIO_CONTROL_FILE_V3", "CONTRACT_SCHEMA"),  # kind must match version
     ("0.3-projet", 3, None, "STUDIO_CONTROL_FILE_V4", "CONTRACT_SCHEMA"),
     ("0.3-projet", 5, None, "STUDIO_CONTROL_FILE_V4", "CONTRACT_SCHEMA"),  # no SPEC 5
-    ("0.4-projet", 3, None, None, "CONTRACT_SCHEMA"),          # unknown contract version
+    ("0.5-projet", 3, None, None, "CONTRACT_SCHEMA"),          # unknown contract version
 ])
 def test_contract_versions_bind_only_their_spec_versions(tmp_path, contract_version, spec_version, declared, kind, code):
     paths = write_gate(tmp_path, "flag_by_payload", contract_version=contract_version, spec_version=spec_version,
