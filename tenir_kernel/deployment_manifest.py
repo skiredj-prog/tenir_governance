@@ -40,15 +40,15 @@ def verify_deployment_manifest(path: str | Path) -> dict[str, Any]:
     environment = manifest["deployment"]["environment"]
     host_scope = manifest["deployment"]["host_scope"]
     raft = manifest["raft"]
-    from tenir_governance.deployment_safety import fm20_open
+    from tenir_governance.deployment_safety import (
+        MULTI_HOST_DISABLED_MESSAGE,
+        RAFT_PRODUCTION_DISABLED_MESSAGE,
+        fm20_open,
+    )
 
     if fm20_open(release_version) and host_scope == "multi-host":
-        from tenir_governance.deployment_safety import MULTI_HOST_DISABLED_MESSAGE
-
         raise ValueError(MULTI_HOST_DISABLED_MESSAGE)
     if fm20_open(release_version) and environment == "production" and raft["enabled"]:
-        from tenir_governance.deployment_safety import RAFT_PRODUCTION_DISABLED_MESSAGE
-
         raise ValueError(RAFT_PRODUCTION_DISABLED_MESSAGE)
 
     root = manifest_path.parent.resolve()

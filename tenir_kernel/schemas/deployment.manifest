@@ -79,7 +79,7 @@
       "then": {
         "properties": {
           "peer_authentication": {"const": true},
-          "serialization": {"const": "pickle"}
+          "serialization": {"const": "json"}
         }
       },
       "else": {

@@ -18,7 +18,7 @@
 
 | Risk | Status | Required closure evidence |
 |---|---|---|
-| FM-20 — Raft network serialization and peer trust | **Open** | PySyncObj command transport still uses pickle. `production_allowed` is fixed to `false` in the v5.7 manifest schema; v5.7 manifests reject `multi-host`; CLI, API and direct Raft startup apply the same fail-closed policy. Remediation target: **5.8.0**. Residual risk: development/test Raft still uses pickle and must not receive untrusted traffic. |
+| FM-20 — Raft transport between hosts | **Open** | In the 5.8 development line the pickled PySyncObj transport, journal, snapshots and command encoding are replaced by closed JSON formats, and each member authenticates by its own certificate over mutual TLS 1.3 (`operations/raft_{codec,transport,link,store,engine}.py`, `docs/RAFT_PEER_PROTOCOL_V1.md`). `production_allowed` stays `false` and the manifest's `raft.serialization` is now `json`; multi-host and production-Raft are refused for **every version** until FM-20's closure is recorded in `deployment_safety.FM20_CLOSURE`, no longer by version number. Residual risk: the replacement has no independent review and no campaign between distinct machines; a member whose key is stolen can disturb the cluster until revoked; development/test Raft on the 5.7.x line and earlier still uses pickle and must receive no untrusted traffic. Closure gates (independent review of transport and authentication, multi-host campaign on distinct hosts, owner decision) stand. Target: **5.8.0**. |
 | F-02a — replicated determinism | Implemented in the inspected source line; evidence is scoped to referenced tests and an exact commit | Portable AST guard, logical clock, and replication convergence tests are present. |
 | Whole-release proof | Pending | Exact-SHA local results are recorded in the separate report. Remote CI, the broader crash-recovery campaign, independent full-diff review, and Harv review remain open. |
 
@@ -31,7 +31,8 @@ FM-20 is an open risk, not a deferred or covered control:
   "status": "open",
   "production_allowed": false,
   "remediation_target": "5.8.0",
-  "mitigation": "Hard-disabled in v5.7.0 production manifest"
+  "mitigation": "Multi-host and production-Raft disabled until deployment_safety.FM20_CLOSURE records an independent review of the replacement transport and of peer authentication, a fault campaign on distinct hosts, and the owner's decision; no version number lifts the guard",
+  "transport_5_8": "pickle replaced by closed JSON formats and per-member mutual TLS 1.3, implemented and tested by its authors, not independently reviewed, not run between distinct machines"
 }
 ```
 
