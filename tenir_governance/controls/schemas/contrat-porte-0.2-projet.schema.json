@@ -1,0 +1,312 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "reg-translation-studio/contrat-porte/0.2-projet",
+ "title": "Contrat de porte : ce qu'un contrôle produit par le Translation Studio déclare pour être branché sur la porte de TENIR-Gov (ligne de développement 5.8, projet)",
+ "description": "Successeur de contrat-controle-enforcement 0.1-projet (lot 5 du Studio). Ajoute ce qu'il faut pour brancher réellement un fichier de contrôle du Studio : le mode (SHADOW ou ENFORCE), l'invocation (arguments fixes, vue lue, règle d'attribution, durée maximale), la correspondance figée entre les lignes du constat et les issues de la porte, et les empreintes des parties PARAMS et SPEC du fichier. Le contrôle ne peut que retenir ou faire remonter, jamais admettre ; il échoue fermé ; il n'est pas admis. Projet d'IA, non relu, non adopté.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "contract_version",
+  "control_id",
+  "source",
+  "stage",
+  "mode",
+  "invocation",
+  "inputs",
+  "outcomes",
+  "line_mapping",
+  "on_error",
+  "on_missing_input",
+  "side_effects",
+  "deterministic",
+  "binding",
+  "admission",
+  "fidelity"
+ ],
+ "properties": {
+  "contract_version": {
+   "const": "0.2-projet"
+  },
+  "control_id": {
+   "type": "string",
+   "pattern": "^ENF_[A-Z0-9_]{3,60}$"
+  },
+  "source": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "rule_id",
+    "rule_text",
+    "rule_text_sha256",
+    "candidate_property",
+    "observation_control",
+    "origin",
+    "declared_by_recorded",
+    "studio_profile_id",
+    "studio_spec_marker",
+    "studio_spec_version"
+   ],
+   "properties": {
+    "rule_id": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S"
+    },
+    "rule_text": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S"
+    },
+    "rule_text_sha256": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$"
+    },
+    "candidate_property": {
+     "type": "string",
+     "pattern": "^CAND_[A-Z0-9_]+$"
+    },
+    "observation_control": {
+     "type": "string",
+     "pattern": "^OBS_[A-Z0-9_]+$",
+     "description": "Le contrôle d'observation du fichier que la porte évalue. Il doit figurer dans PARAMS.controls et être de fidélité PARTIELLE dans SPEC : une partie NON_OBSERVABLE ne se branche pas."
+    },
+    "origin": {
+     "enum": [
+      "READER",
+      "HUMAN_PROPOSAL"
+     ]
+    },
+    "declared_by_recorded": {
+     "const": true
+    },
+    "studio_profile_id": {
+     "type": "string",
+     "pattern": "^CAND_[A-Z0-9_]+$"
+    },
+    "studio_spec_marker": {
+     "const": "reg-translation-studio/controles"
+    },
+    "studio_spec_version": {
+     "const": 3
+    }
+   }
+  },
+  "stage": {
+   "enum": [
+    "PRE_ADMISSION",
+    "PRE_DISPATCH"
+   ],
+   "description": "PRE_ADMISSION : dans adjudicate() et à chaque réadjudication d'une mise en attente, après les deux noyaux. PRE_DISPATCH : dans dispatch(), sur une opération RESERVED, avant la revendication DISPATCHING. Après l'effet, un contrôle observe : il relève des contrôles d'observation, pas de ce contrat."
+  },
+  "mode": {
+   "enum": [
+    "SHADOW",
+    "ENFORCE"
+   ],
+   "description": "SHADOW : l'issue est inscrite au registre haché et rendue, la décision n'est pas touchée. ENFORCE : une issue HOLD ou ESCALATE restreint la décision. Aucun des deux modes ne vaut admission du contrôle."
+  },
+  "invocation": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "args",
+    "view",
+    "attribution",
+    "max_duration_ms"
+   ],
+   "properties": {
+    "kind": {
+     "const": "STUDIO_CONTROL_FILE_V3",
+     "description": "Fichier Python produit par le Studio (marqueur reg-translation-studio/controles, version 3), lancé avec un seul chemin de journal et les arguments fixes ; il écrit un constat reg-translation-studio/essai version 2 sur sa sortie standard."
+    },
+    "args": {
+     "type": "array",
+     "maxItems": 4,
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "description": "Arguments fixes, enregistrés et hachés avec le contrat (par exemple --regions EU)."
+    },
+    "view": {
+     "const": "reg-translation-studio/journal/1+vue-de-porte",
+     "description": "Le runtime construit, au moment du contrôle, un journal de format 1 : opérations du registre, effets engagés (opérations RESERVED, DISPATCHING, UNKNOWN ou CONFIRMED) et, en dernier, l'effet candidat, registre haché, événements horodatés par le runtime."
+    },
+    "attribution": {
+     "const": "CANDIDATE_KEY_ONLY",
+     "description": "Seules les lignes du constat qui portent la clé d'idempotence de l'opération candidate décident. Les autres lignes sont inscrites comme contexte et ne retiennent rien."
+    },
+    "max_duration_ms": {
+     "type": "integer",
+     "minimum": 100,
+     "maximum": 10000
+    }
+   }
+  },
+  "inputs": {
+   "type": "array",
+   "minItems": 1,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "name",
+     "availability"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+     },
+     "availability": {
+      "enum": [
+       "RECORDED_IN_5_7_7",
+       "ADDED_IN_5_8_DEV",
+       "CANDIDATE_REQUIREMENT_5_8",
+       "NOT_AVAILABLE"
+      ]
+     },
+     "note": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+     }
+    }
+   }
+  },
+  "outcomes": {
+   "type": "array",
+   "minItems": 1,
+   "uniqueItems": true,
+   "items": {
+    "enum": [
+     "NO_OBJECTION",
+     "HOLD",
+     "ESCALATE"
+    ]
+   },
+   "contains": {
+    "const": "HOLD"
+   }
+  },
+  "line_mapping": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "failing",
+    "unreadable",
+    "to_review",
+    "none"
+   ],
+   "description": "Ce que deviennent les lignes du constat qui portent la clé candidate. Figé par le schéma, sauf to_review (ESCALATE ou HOLD).",
+   "properties": {
+    "failing": {
+     "const": "HOLD"
+    },
+    "unreadable": {
+     "const": "HOLD"
+    },
+    "to_review": {
+     "enum": [
+      "ESCALATE",
+      "HOLD"
+     ]
+    },
+    "none": {
+     "const": "NO_OBJECTION"
+    }
+   }
+  },
+  "on_error": {
+   "const": "HOLD"
+  },
+  "on_missing_input": {
+   "const": "HOLD"
+  },
+  "side_effects": {
+   "const": "NONE"
+  },
+  "deterministic": {
+   "const": true
+  },
+  "binding": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "code_sha256",
+    "params_sha256",
+    "spec_sha256",
+    "runtime"
+   ],
+   "properties": {
+    "code_sha256": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$",
+     "description": "Empreinte des octets du fichier de contrôle."
+    },
+    "params_sha256": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$",
+     "description": "Empreinte du texte JSON de PARAMS, tel qu'il est écrit dans le fichier."
+    },
+    "spec_sha256": {
+     "type": "string",
+     "pattern": "^[a-f0-9]{64}$",
+     "description": "Empreinte du texte JSON de SPEC, tel qu'il est écrit dans le fichier."
+    },
+    "runtime": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S"
+    }
+   }
+  },
+  "admission": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "status",
+    "admitted_by",
+    "evidence_level"
+   ],
+   "properties": {
+    "status": {
+     "const": "CANDIDAT_NON_ADMIS"
+    },
+    "admitted_by": {
+     "type": "null"
+    },
+    "evidence_level": {
+     "const": "NON_ETABLI"
+    }
+   }
+  },
+  "fidelity": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "covers",
+    "does_not_cover"
+   ],
+   "properties": {
+    "covers": {
+     "type": "string",
+     "minLength": 1,
+     "pattern": "\\S"
+    },
+    "does_not_cover": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+     }
+    }
+   }
+  }
+ }
+}

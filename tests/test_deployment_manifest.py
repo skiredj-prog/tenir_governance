@@ -117,6 +117,18 @@ def test_host_scope_guard_is_explicit_and_version_bounded():
     assert enforce_host_scope({"HOST_SCOPE": "multi-host"}, release_version="5.8.0") == "multi-host"
 
 
+def test_the_58_development_line_keeps_the_fm20_guards(tmp_path):
+    """5.8.0-dev.N has not closed FM-20: opening it must not lift either guard."""
+    with pytest.raises(RuntimeError, match="5.8 development line due to open FM-20"):
+        enforce_host_scope({"HOST_SCOPE": "multi-host"}, release_version="5.8.0-dev.0")
+    path, manifest = _write_valid_manifest(tmp_path)
+    assert manifest["release"]["version"] == "5.8.0-dev.0"
+    manifest["deployment"]["host_scope"] = "multi-host"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Multi-host is disabled"):
+        verify_deployment_manifest(path)
+
+
 def test_v57_rejects_multi_host_scope_alias():
     with pytest.raises(RuntimeError, match="Multi-host is disabled in v5.7.x"):
         enforce_host_scope({"TENIR_HOST_SCOPE": "multi-host"}, release_version="5.7.6")
@@ -138,7 +150,7 @@ def test_conflicting_environment_aliases_fail_closed():
 
 
 def test_kernel_and_governance_release_versions_match():
-    assert tenir_kernel.__version__ == tenir_governance.__version__ == "5.7.7"
+    assert tenir_kernel.__version__ == tenir_governance.__version__ == "5.8.0-dev.0"
 
 
 def test_api_startup_refuses_multi_host_scope(monkeypatch):
