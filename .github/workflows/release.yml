@@ -135,6 +135,19 @@ jobs:
               "tenir_governance/assessment/tau_inversion.py",
               "tenir_governance/assessment/evp.py",
               "tenir_governance/assessment/assessor.py",
+              "tenir_governance/operations/raft_codec.py",
+              "tenir_governance/operations/raft_store.py",
+              "tenir_governance/operations/raft_link.py",
+              "tenir_governance/operations/raft_engine.py",
+              "tenir_governance/operations/raft_transport.py",
+          }
+          # These travel in the sdist only (MANIFEST.in), not the wheel: the
+          # Raft tests import them, so the sdist suite needs them to collect.
+          sdist_only = {
+              "tests/raft_pki.py",
+              "tests/raft_simulation.py",
+              "tests/raft_member.py",
+              "tests/raft_campaign.py",
           }
           wheels = list(Path("dist").glob("*.whl"))
           sdists = list(Path("dist").glob("*.tar.gz"))
@@ -149,7 +162,7 @@ jobs:
 
           with tarfile.open(sdists[0], "r:gz") as archive:
               sdist_names = {name.split("/", 1)[1] for name in archive.getnames() if "/" in name}
-          missing_sdist = sorted(required - sdist_names)
+          missing_sdist = sorted((required | sdist_only) - sdist_names)
           if missing_sdist:
               raise SystemExit(f"Source distribution is missing required modules: {missing_sdist}")
 

@@ -9,3 +9,10 @@ include CITATION.cff
 # tests/test_x7_runtime_timestamps.py, which reads it at import time: without
 # it, collection of the suite from an unpacked sdist stops on FileNotFoundError.
 include tests/fixtures/studio/journal-v1.schema.json
+# The Raft tests import helpers that are not themselves test_*.py modules, so
+# setuptools would not ship them; without them the suite stops at collection
+# when run from an unpacked sdist.
+include tests/raft_pki.py
+include tests/raft_simulation.py
+include tests/raft_member.py
+include tests/raft_campaign.py

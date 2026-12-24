@@ -1,30 +1,70 @@
-"""Fail-closed deployment policy for the v5.7 release line."""
+"""Fail-closed deployment policy: production, host scope and the Raft backend."""
 
 from __future__ import annotations
 
 import os
+import re
+from dataclasses import dataclass, fields
 from importlib.metadata import PackageNotFoundError, version
 from typing import Mapping
 
 
 MULTI_HOST_DISABLED_MESSAGE = (
-    "Multi-host is disabled in v5.7.x and in the 5.8 development line due to open FM-20 "
-    "(PySyncObj transport). See Threat Model."
+    "Multi-host is disabled while FM-20 is open (Raft transport between hosts). "
+    "No release number lifts this, only the recorded closure of FM-20. See Threat Model."
 )
 RAFT_PRODUCTION_DISABLED_MESSAGE = (
     "Raft is not allowed in production while FM-20 is open "
-    "(PySyncObj command transport uses pickle). See Threat Model."
+    "(Raft transport between hosts). See Threat Model."
 )
 _ENVIRONMENTS = {"development", "test", "staging", "production"}
+_HOST_SCOPES = {"single-host", "multi-host"}
+_RELEASE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?")
+
+
+@dataclass(frozen=True)
+class FM20Closure:
+    """The reviewed records that close FM-20 (docs/ROADMAP_90_DAYS.md, gate 3).
+
+    Every record names a document and the commit it was obtained on. They are
+    all required: a correction that is implemented, or demonstrated but not
+    reviewed, does not close FM-20.
+    """
+
+    first_release: str              # first version that contains what was reviewed
+    transport_review: str           # independent review of the replacement transport
+    authentication_review: str      # independent review of peer identity and key rotation
+    multi_host_campaign_review: str  # campaign on distinct hosts, independently reviewed
+    owner_decision: str             # explicit decision of the release owner
+
+    def __post_init__(self):
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"FM-20 cannot be closed without {field.name}")
+        if not _RELEASE.fullmatch(self.first_release):
+            raise ValueError("first_release must be a release version")
+
+
+# FM-20 is open. The replacement transport of the 5.8 line is implemented, but
+# none of these records exists. Only a reviewed change of this constant opens
+# the guards below; the version number of a release never does.
+FM20_CLOSURE: FM20Closure | None = None
 
 
 def fm20_open(release_version: str) -> bool:
-    """True for a release line in which FM-20 is open: 5.7.x, and the 5.8
-    development line (5.8.0-dev.N), which has not closed it. Opening the 5.8
-    development line must not lift the multi-host and production-Raft guards
-    that a bare version bump to 5.8 would otherwise lift."""
-    return release_version.startswith("5.7.") or release_version.startswith("5.8.0-dev")
-_HOST_SCOPES = {"single-host", "multi-host"}
+    """True unless FM-20 is closed, on record, in this release or an earlier one."""
+    if FM20_CLOSURE is None:
+        return True
+    release = _RELEASE.fullmatch(release_version)
+    if release is None:
+        return True
+    first = _RELEASE.fullmatch(FM20_CLOSURE.first_release)
+    number, first_number = (tuple(map(int, match.group(1, 2, 3))) for match in (release, first))
+    if number != first_number:
+        return number < first_number
+    # A pre-release comes before its release: 5.9.0-dev.1 is not yet 5.9.0.
+    return release.group(4) is not None and release.group(4) != first.group(4)
 
 
 def current_release_version() -> str:

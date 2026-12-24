@@ -32,23 +32,29 @@ def test_replicated_commands_have_no_local_time_or_randomness():
         )
 
 
-def test_raft_backend_requires_shared_authentication_secret():
+def test_raft_backend_refuses_a_shared_secret_and_requires_per_member_credentials():
+    """FM-20: a secret shared by every member identifies none of them. The
+    constructor refuses peer_auth_key and requires credentials and a store.
+    Checked on the source, so it runs without pysyncobj installed."""
     source_path = Path(__file__).parents[1] / "tenir_governance/operations/raft_backend.py"
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-    namespace = {"__name__": "raft_backend_auth_static_test"}
-    # Extract just the pure validator so this guard runs without pysyncobj.
-    validator = next(
+    source = source_path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    backend = next(
         node for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "_validate_peer_auth_key"
+        if isinstance(node, ast.ClassDef) and node.name == "RaftConsensusBackend"
     )
-    code = compile(ast.fix_missing_locations(ast.Module(body=[
-        ast.Assign(targets=[ast.Name(id="MIN_PEER_AUTH_KEY_LENGTH", ctx=ast.Store())], value=ast.Constant(32)),
-        validator,
-    ], type_ignores=[])), str(source_path), "exec")
-    exec(code, namespace)
-    import pytest
-    for value in (None, "short", b"x" * 40):
-        with pytest.raises(ValueError):
-            namespace["_validate_peer_auth_key"](value)
-    key = "x" * 32
-    assert namespace["_validate_peer_auth_key"](key) == key
+    constructor = next(
+        node for node in backend.body
+        if isinstance(node, ast.FunctionDef) and node.name == "__init__"
+    )
+    arguments = {argument.arg for argument in constructor.args.args + constructor.args.kwonlyargs}
+    assert {"credentials", "store_dir"} <= arguments
+    # peer_auth_key is still accepted by name only to refuse it with a reason.
+    raised = [
+        ast.unparse(node.exc) for node in ast.walk(constructor)
+        if isinstance(node, ast.Raise) and node.exc is not None
+    ]
+    assert any("peer_auth_key is no longer accepted" in message for message in raised)
+    assert any("credentials=RaftNodeCredentials" in message for message in raised)
+    assert any("store_dir is required" in message for message in raised)
+    assert "_validate_peer_auth_key" not in source, "the shared-secret validator is gone"

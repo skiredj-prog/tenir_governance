@@ -11,7 +11,7 @@ This plan is kept as written in October 2026. What happened since:
 - **5.7.5** was merged on `main` (`42513bf`) but never tagged or published.
 - **5.7.6** was published on 2026-11-20 (tag `v5.7.6`, `1881c90`).
 - **5.7.7** was published on 2026-12-16 (tag `v5.7.7`, `a959dc3`). It is a bounded single-host release, not REG-qualified, with no independent review established.
-- **5.8.0** (multi-host, FM-20) has not been released. FM-20 remains open.
+- **5.8.0** (multi-host, FM-20) has not been released. FM-20 remains open. The pickled PySyncObj transport has been replaced on the development line by closed JSON formats and per-member mutual TLS 1.3 (`docs/RAFT_PEER_PROTOCOL_V1.md`), implemented and tested by its authors; gate 3 below still stands (independent review of transport and authentication, a fault campaign on distinct machines, owner decision), recorded in `deployment_safety.FM20_CLOSURE`. No version number lifts the multi-host guard.
 
 ## Release sequence
 

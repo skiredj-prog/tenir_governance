@@ -23,6 +23,7 @@ import pytest
 # Skip all tests if pysyncobj is not installed
 pysyncobj = pytest.importorskip("pysyncobj")
 
+from raft_pki import ClusterPKI
 from tenir_governance.operations.raft_backend import RaftConsensusBackend, _RaftStateMachine, _enforce_raft_dev_loopback
 from tenir_governance.operations.consensus_backend import ConsensusState
 
@@ -84,6 +85,18 @@ def test_fm20_explicit_loopback_scope_does_not_require_network_start():
     _enforce_raft_dev_loopback("127.0.0.1:6500", ["localhost:6501", "[::1]:6502"])
 
 
+def test_a_secret_shared_by_all_members_is_refused(tmp_path):
+    """It is what FM-20 was: whoever holds it can be any member."""
+    with pytest.raises(ValueError, match="identifies none of them"):
+        RaftConsensusBackend("127.0.0.1:6500", [], store_dir=tmp_path, peer_auth_key=TEST_PEER_AUTH_KEY)
+
+
+def test_a_member_needs_its_own_certificate_and_a_durable_store(tmp_path):
+    with pytest.raises(ValueError, match="credentials"):
+        RaftConsensusBackend("127.0.0.1:6500", [], store_dir=tmp_path)
+    credentials = ClusterPKI(tmp_path).credentials("127.0.0.1:6500")
+    with pytest.raises(ValueError, match="store_dir is required"):
+        RaftConsensusBackend("127.0.0.1:6500", [], credentials=credentials)
 
 
 # ---------------------------------------------------------------------------
@@ -94,12 +107,13 @@ def _make_cluster(n=3, base_port=6000):
     """Create a ready cluster or fail with status and clean up partial setup."""
     nodes = []
     addrs = [f"localhost:{base_port + i}" for i in range(n)]
+    pki = ClusterPKI(tempfile.mkdtemp(prefix="raft_pki_"))
     try:
         for i in range(n):
             store = tempfile.mkdtemp(prefix=f"raft_node{i}_")
             others = [addrs[j] for j in range(n) if j != i]
             node = RaftConsensusBackend(
-                addrs[i], others, store_dir=store, peer_auth_key=TEST_PEER_AUTH_KEY,
+                addrs[i], others, store_dir=store, credentials=pki.credentials(addrs[i]),
             )
             nodes.append(node)
         for index, node in enumerate(nodes):

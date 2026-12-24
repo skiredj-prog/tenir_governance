@@ -25,19 +25,16 @@ The following commands install the published 5.7.7 distribution. Installation do
 pip install "tenir-governance==5.7.7"
 # or with extras
 pip install "tenir-governance[api]==5.7.7"
-pip install "tenir-governance[raft]==5.7.7"   # PySyncObj: development and test only (FM-20)
+pip install "tenir-governance[raft]==5.7.7"   # PySyncObj, pickle transport: development and test only, loopback port kept private (FM-20)
 ```
 
-### FM-20: Raft execution boundary (v5.6.1 through v5.7.7)
+### FM-20: Raft transport (open)
 
-PySyncObj uses pickle command serialization and has not been approved for
-production or physical multi-host use. The 5.6.1 released backend and the 5.7.x releases (5.7.0, 5.7.6, 5.7.7) require an
-explicit `TENIR_ENV=test` or `TENIR_ENV=development` and all node endpoints
-on loopback (`localhost`, `127.0.0.0/8`, or `::1`). Missing/production/staging
-environment declarations, multi-host scope, wildcard bindings and remote peer
-addresses are rejected by the backend constructor before network startup.
-Loopback restrictions do not establish transport security against malicious
-co-resident processes or a compromised host. FM-20 remains OPEN.
+FM-20 is **open** in every published version and in the 5.8 development line. The Raft backend refuses production, staging, the multi-host scope and every address other than loopback (`localhost`, `127.0.0.0/8`, `::1`), whatever the version; the constructor rejects a missing, staging or production environment, a multi-host scope and a remote or wildcard address before anything is opened. A loopback restriction is not transport security against a malicious co-resident process or a compromised host.
+
+**Published versions (5.6.0 through 5.7.7).** PySyncObj serializes its commands, journal, snapshots and transport with `pickle`, and members authenticate with one password shared by the cluster, which identifies no single member. Development/test Raft on these lines must receive no untrusted traffic. Correction: **a note of 2026-12-24 withdraws the earlier statement that these versions listen on loopback only.** Through PySyncObj they bind to every interface (`0.0.0.0`) whatever address is configured, so a node created with a loopback address still accepted connections through the host's other addresses; the shared password was still required to go further. Keep the Raft port of these versions reachable by the cluster's members alone.
+
+**5.8 development line.** The pickled transport, journal, snapshots and command encoding are replaced by closed, bounded JSON formats, members authenticate by their own certificate over mutual TLS 1.3, and a member binds its own address only (`docs/RAFT_PEER_PROTOCOL_V1.md`). This is implemented and tested by its authors; it has had no independent review and no campaign between distinct machines, so FM-20 stays open and multi-host stays refused. A member whose private key is stolen can disturb the cluster until its certificate is revoked. The guards are tied to `deployment_safety.FM20_CLOSURE`, not to the version number.
 
 ## Reporting a Vulnerability
 
