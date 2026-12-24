@@ -41,6 +41,8 @@ Bound to the pair subject `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` × instrume
 
 These figures belong to that pair and that run. They are not transferable to another commit without a replay. See the [release declaration](docs/5.7.7-release-declaration.md) for the instrument limitations, separate coherence findings and outstanding decisions.
 
+Every document of this repository is classified in the [documentation index](docs/README.md): current, reference, historical or experimental.
+
 ---
 
 ## Try it in five minutes
