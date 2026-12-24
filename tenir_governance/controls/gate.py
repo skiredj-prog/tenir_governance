@@ -452,7 +452,8 @@ class GateContract:
         loaded = cls(contract, contract_bytes, code, params, spec)
         probe = loaded.evaluate(json.dumps(empty_view(loaded.stage), sort_keys=True).encode("utf-8"),
                                 "porte:aucune-operation")
-        if probe.error is not None or probe.verdict not in EMPTY_VIEW_VERDICTS:
+        # On an empty view, observing nothing is the expected answer (NO_OBSERVATION is not a fault here).
+        if probe.error not in (None, "NO_OBSERVATION") or probe.verdict not in EMPTY_VIEW_VERDICTS:
             raise ContractError("EMPTY_VIEW_RUN", f"one run on an empty view ended in verdict {probe.verdict!r}"
                                 f"{', error ' + probe.error + ': ' + probe.detail if probe.error else ''}")
         return loaded
@@ -523,6 +524,11 @@ class GateContract:
             return refused("REPORT_FORMAT", "the designated control is not PARTIELLE in the report", verdict)
         if verdict not in READ_VERDICTS:
             return refused("CONTROL_VERDICT", f"verdict {verdict!r}: the control did not read the view", verdict)
+        if verdict == "AUCUNE_OBSERVATION":
+            # The control observed nothing in the view: the input it reads is missing. The contract
+            # says on_missing_input = HOLD (const in every schema); before this, the gate read it
+            # as NO_OBJECTION (finding of the v8 coverage thread, 2026-12-24).
+            return refused("NO_OBSERVATION", "the control observed nothing in the view: on_missing_input HOLD", verdict)
         mine, others = [], 0
         for kind in ("failing", "unreadable", "to_review"):
             lines = control.get(kind)

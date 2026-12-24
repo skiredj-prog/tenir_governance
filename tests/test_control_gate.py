@@ -54,6 +54,8 @@ def main(argv):
     with open(argv[1], "rb") as stream:
         view = json.loads(stream.read().decode("utf-8"))
     effects = view.get("provider_effects") or []
+    if behaviour == "observe_nothing":
+        effects = []
     if behaviour == "crash_always" or (effects and behaviour == "crash"):
         raise RuntimeError("synthetic crash")
     if effects and behaviour == "sleep":
@@ -420,3 +422,13 @@ def test_contract_versions_bind_only_their_spec_versions(tmp_path, contract_vers
     with pytest.raises(ContractError) as info:
         GateContract.load(*paths)
     assert info.value.code == code
+
+
+def test_a_control_that_observes_nothing_holds_as_on_missing_input_says(tmp_path):
+    # Finding of the v8 coverage thread (2026-12-24): AUCUNE_OBSERVATION used to give NO_OBJECTION,
+    # although every contract says on_missing_input = HOLD.
+    gov = governor(gate(tmp_path, "observe_nothing", contract_version="0.3-projet", spec_version=4))
+    result = admit(gov, "k1")
+    ev = result["control_gate"][0]
+    assert ev["verdict"] == "AUCUNE_OBSERVATION" and ev["outcome"] == "HOLD" and ev["error"] == "NO_OBSERVATION"
+    assert result["composed_decision"] == "HOLD"
