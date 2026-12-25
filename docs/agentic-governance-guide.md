@@ -212,7 +212,10 @@ consumed0, reserved0 = budget.consumed, budget.reserved
 # Étape 3, trois issues possibles, chacune sur sa propre opération.
 # 3a : Confirmer (DISPATCHING → CONFIRMED — l'effet a eu lieu)
 p_a = admit_and_dispatch(25.0)
-assert client.confirm(p_a.idempotency_key) is True
+# Depuis la ligne 5.8, confirmer demande la référence donnée par le fournisseur
+# et le nom de qui l'a observée ; sans eux, l'opération passe en UNKNOWN.
+assert client.confirm(p_a.idempotency_key, provider_reference="VIR-2026-001",
+                      source="relevé bancaire lu par l'opérateur") is True
 assert client.governor.registry.get(p_a.idempotency_key).state.value == "confirmed"
 assert budget.consumed == consumed0 + 25.0
 
@@ -540,7 +543,7 @@ assert "Duplicate" in r2["composed_rationale"]
 | `client.adjudicate(passage, **kwargs)` | Adjudique — retourne le dict implementation-level |
 | `client.adjudicate_schema(passage, **kwargs)` | Adjudique — retourne le dict conforme schema 1.2 |
 | `client.dispatch(key, resource_id, amount, flag_conditions_met=None)` | Claim atomique DISPATCHING. Admise sous FLAG, l'opération exige l'acquittement de chaque condition déclarée (persisté, au grand livre). Sur la politique par défaut, le mandat (agent, délégation, limite de budget, version de politique) est revalidé avant la revendication ; un changement refuse en fail-closed et libère la réservation |
-| `client.confirm(key)` | DISPATCHING → CONFIRMED |
+| `client.confirm(key, provider_reference=..., source=...)` | DISPATCHING → CONFIRMED, preuve conservée ; sans preuve, UNKNOWN |
 | `client.fail(key, resource_id, amount, non_execution_attested=None)` | → FAILED + libère/refund le budget. Après dispatch, exige une `NonExecutionAttestation` signée (`sign_non_execution_attestation`) que l'`attestation_verifier` du client authentifie ; la copie vérifiée est persistée avec l'opération. Sans elle, ou si elle ne se vérifie pas → UNKNOWN, budget retenu, refus au grand livre, renvoie False |
 | `client.mark_unknown(key)` | DISPATCHING → UNKNOWN, budget retenu jusqu'à réconciliation |
 | `client.resume_existing(key)` | Reprend une opération existante |

@@ -39,6 +39,8 @@ QUARANTINE = "QUARANTINE"
 RECONCILIATION_REQUIRED = "RECONCILIATION_REQUIRED"
 SCORING_HOLD = "SCORING_HOLD"
 MEMBRANE_HOLD = "MEMBRANE_HOLD"
+OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN"
+OPERATION_IN_PROGRESS = "OPERATION_IN_PROGRESS"
 NOT_RECORDED = "NOT_RECORDED"
 
 _AGAIN = "resolve_hold() is called again and "
@@ -64,6 +66,22 @@ def reconciliation_cause(detail: str) -> dict[str, Any]:
                  "the operator of the deployment")
 
 
+def attempt_cause(other: Any) -> dict[str, Any]:
+    """Another attempt at the same business operation is open."""
+    if other.state.value in ("dispatching", "unknown"):
+        code = OUTCOME_UNKNOWN
+        detail = (f"Attempt '{other.idempotency_key}' at the same operation was sent and its outcome "
+                  "is not known. Sending again could produce the effect twice.")
+    else:
+        code = OPERATION_IN_PROGRESS
+        detail = f"Attempt '{other.idempotency_key}' at the same operation is still open ({other.state.value})."
+    return cause(code, other.idempotency_key, detail,
+                 [f"the outcome of attempt '{other.idempotency_key}'"],
+                 _AGAIN + "the other attempt is closed without effect. If it had its effect, this one is refused "
+                 "when both name the same operation_id.",
+                 "whoever can reconcile the other attempt with the provider")
+
+
 def causes_of(
     scoring: Mapping[str, Any] | None,
     membrane: Mapping[str, Any] | None,
@@ -74,6 +92,7 @@ def causes_of(
     budget_utilization: float | None = None,
     policy: Any,
     gate_report: Any = None,
+    other_attempt: Any = None,
 ) -> list[dict[str, Any]]:
     """Every cause that holds this operation, not only the one the rationale names.
 
@@ -167,6 +186,8 @@ def causes_of(
                 ["a later signed yes to the same request"],
                 "A mandated person signs a later yes, and " + _AGAIN + "that yes still holds.",
                 "a person who holds the mandate"))
+    if other_attempt is not None:
+        causes.append(attempt_cause(other_attempt))
     return causes
 
 

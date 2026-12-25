@@ -748,7 +748,7 @@ class TestDualKernelGovernor:
         assert r2["operation_state"] == OperationState.DISPATCHING.value
 
         # Confirm
-        assert gov.confirm(p.idempotency_key) is True
+        assert gov.confirm(p.idempotency_key, provider_reference="ref-1", source="test") is True
         assert gov.registry.get(p.idempotency_key).state == OperationState.CONFIRMED
 
     def test_fail_releases_budget(self):

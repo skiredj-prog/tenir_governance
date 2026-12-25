@@ -60,10 +60,11 @@ from ..operations.registry import (
     HoldRecord,
     ExitReceipt,
     NonExecutionAttestation,
+    admission_expired,
 )
 from ..operations.hold import HoldManager, missing_exit_fields
 from ..operations.payload_binding import canonical_payload_hash
-from .hold_detail import causes_of, hold_view, quarantine_cause, reconciliation_cause
+from .hold_detail import attempt_cause, causes_of, hold_view, quarantine_cause, reconciliation_cause
 from .errors import InvalidArgumentError
 from ..assessment.assessor import PostExecutionAssessor, AssessmentReport
 from ..runtime_clock import utc_isoformat
@@ -936,6 +937,12 @@ class DualKernelGovernor:
                     passage_id=passage.passage_id, idempotency_key=idem_key,
                 )
 
+        # 5c. Another attempt at the same business operation may have had its
+        # effect, or still may (5.8 development line).
+        composed_decision, composed_rationale, other_attempt = self._apply_attempt_rule(
+            idem_key, passage.passage_id, composed_decision, composed_rationale,
+        )
+
         # A network-backed reservation can block indefinitely. Perform that
         # external call before taking the shared quarantine gate, then make
         # the final admission decision and state claim under the gate. If an
@@ -951,10 +958,12 @@ class DualKernelGovernor:
         # by omitting a measure. The reservation is taken at re-adjudication,
         # under I8 at that moment. Every other retained operation (admission,
         # or a HOLD on complete evidence: escalation, FLAG without condition,
-        # fail-closed kernel error) reserves as before.
+        # fail-closed kernel error) reserves as before. An operation that waits
+        # for another attempt reserves nothing either: that attempt already
+        # holds the budget of the one effect both are about.
         evidence_hold = (
             composed_decision == Decision.HOLD.value
-            and bool((scoring_result or {}).get("insufficient_evidence"))
+            and (bool((scoring_result or {}).get("insufficient_evidence")) or other_attempt is not None)
         )
         if (retains_operation and budget_in_scope and not evidence_hold
                 and self.consensus_backend is not None):
@@ -1089,7 +1098,7 @@ class DualKernelGovernor:
                         scoring_result, membrane_result,
                         scoring_error=scoring_error, membrane_error=membrane_error,
                         budget_in_scope=budget_in_scope, budget_utilization=budget_utilization,
-                        policy=self.policy, gate_report=gate_report,
+                        policy=self.policy, gate_report=gate_report, other_attempt=other_attempt,
                     )
                     if self.policy.hold_tau_k_seconds is not None:
                         hold_entry = self.hold_manager.enter_hold(
@@ -1118,7 +1127,7 @@ class DualKernelGovernor:
                             decision=Decision.HOLD.value,
                             rationale=(
                                 "Budget reservation deferred: nothing is reserved while the "
-                                "evidence is insufficient; the amount is reserved at "
+                                "evidence is insufficient or another attempt is open; the amount is reserved at "
                                 "re-adjudication, under I8 at that moment (rule A)."
                             ),
                             passage_id=passage.passage_id,
@@ -1270,7 +1279,42 @@ class DualKernelGovernor:
         return {
             "composed_decision": composed_decision,
             "flag_conditions": list(self.policy.flag_conditions) if is_flag else [],
+            "expires_at": self._admission_end(),
         }
+
+    def _admission_end(self) -> str:
+        validity = self.policy.admission_validity_seconds
+        if validity is None:
+            return ""
+        return datetime.fromtimestamp(self._now_epoch() + float(validity), timezone.utc).isoformat()
+
+    def _apply_attempt_rule(
+        self, idempotency_key: str, passage_id: str, decision: str, rationale: str,
+    ) -> tuple[str, str, OperationRecord | None]:
+        """One business operation, one effect.
+
+        While another attempt at the same operation is open, this one waits;
+        once the other one is CONFIRMED under the same ``operation_id``, this
+        one is refused. A HARD_VETO is never touched. Returns the decision, its
+        rationale and the attempt waited for (None when nothing is waited for).
+        """
+        if decision == Decision.HARD_VETO.value:
+            return decision, rationale, None
+        other = self.registry.conflicting_attempt(idempotency_key)
+        if other is None:
+            return decision, rationale, None
+        if other.state == OperationState.CONFIRMED:
+            decision = Decision.HARD_VETO.value
+            rationale = (f"Operation '{other.operation_id}' already had its effect under attempt "
+                         f"'{other.idempotency_key}'; a second attempt is refused.")
+        else:
+            decision = Decision.HOLD.value
+            rationale = attempt_cause(other)["detail"]
+        self.ledger.append(
+            kernel="composed", decision=decision, rationale=rationale,
+            passage_id=passage_id, idempotency_key=idempotency_key,
+        )
+        return decision, rationale, other if decision == Decision.HOLD.value else None
 
     def _with_flag_conditions(self, composed_decision: str, rationale: str) -> str:
         if composed_decision == Decision.FLAG.value and self.policy.flag_conditions:
@@ -1329,6 +1373,10 @@ class DualKernelGovernor:
         before and under the quarantine gate.
         """
         changes: list[str] = []
+        if admission_expired(record, self._now_iso()):
+            changes.append(f"the admission expired at {record.admission_expires_at}")
+        if not self.policy.revalidate_mandate_at_dispatch:
+            return changes
         state = self.membrane.state
         if record.agent_registered_at_admission and record.agent_id not in state.agents:
             changes.append(f"acting agent '{record.agent_id}' is no longer registered")
@@ -2209,6 +2257,7 @@ class DualKernelGovernor:
                 "reason": "Operation already CONFIRMED. Return existing result, do not repeat.",
                 "operation_state": state.value,
                 "passage_id": record.passage_id,
+                "effect_evidence": record.effect_evidence,
             }
         elif state == OperationState.FAILED:
             return {
@@ -2330,10 +2379,13 @@ class DualKernelGovernor:
             # 5.7.6: the mandate that admitted the operation must still hold.
             # Checked here, before any authority call or claim; re-checked
             # without I/O under the gate.
-            if self.policy.revalidate_mandate_at_dispatch:
+            if self.policy.revalidate_mandate_at_dispatch or record.admission_expires_at:
                 refusal = self._revalidate_mandate_locked(idempotency_key)
                 if refusal is not None:
                     return refusal
+            refusal = self._refuse_while_another_attempt_is_open(idempotency_key)
+            if refusal is not None:
+                return refusal
             record = self.registry.get(idempotency_key)
             # 5.8 development line: control gate, PRE_DISPATCH, after the
             # acknowledgements are recorded and before any authority call or
@@ -2487,6 +2539,23 @@ class DualKernelGovernor:
             with self._active_dispatches_lock:
                 self._active_dispatches.discard(idempotency_key)
         return result
+
+    def _refuse_while_another_attempt_is_open(self, idempotency_key: str) -> dict[str, Any] | None:
+        """Nothing is claimed; the operation stays reserved and can be dispatched later."""
+        other = self.registry.conflicting_attempt(idempotency_key, at_dispatch=True)
+        if other is None:
+            return None
+        waits = attempt_cause(other)
+        reason = "Dispatch refused, nothing claimed: " + (
+            f"attempt '{other.idempotency_key}' at the same operation already had its effect."
+            if other.state == OperationState.CONFIRMED else waits["detail"])
+        current = self.registry.get(idempotency_key)
+        self.ledger.append(
+            kernel="composed", decision=Decision.HOLD.value, rationale=reason,
+            passage_id=current.passage_id, idempotency_key=idempotency_key,
+        )
+        return {"dispatched": False, "reason": reason, "other_attempt": other.idempotency_key,
+                "operation_state": current.state.value}
 
     def _refuse_on_ledger_integrity(self, idempotency_key: str) -> dict[str, Any] | None:
         """Refusal dict when the policy asks for a full ledger verification before
@@ -2646,7 +2715,7 @@ class DualKernelGovernor:
                     "operation_state": record.state.value,
                     "flag_conditions": list(record.flag_conditions),
                 }
-            if self.policy.revalidate_mandate_at_dispatch:
+            if self.policy.revalidate_mandate_at_dispatch or record.admission_expires_at:
                 changes = self._revalidate_mandate_at_dispatch(record, amount)
                 if changes:
                     return {
@@ -2685,6 +2754,11 @@ class DualKernelGovernor:
         )
         if not success:
             existing = self.registry.get(idempotency_key)
+            if existing.state == OperationState.RESERVED:
+                # The registry refused under its own lock what was free a moment ago.
+                refusal = self._refuse_while_another_attempt_is_open(idempotency_key)
+                if refusal is not None:
+                    return refusal
             return {
                 "dispatched": False,
                 "reason": f"Cannot dispatch — operation is in state {existing.state.value}.",
@@ -2960,10 +3034,15 @@ class DualKernelGovernor:
                 "reason": "Provider call failed — outcome UNKNOWN (fail-closed).",
             }
 
+        # The reference is kept before the outcome is settled: if the outcome
+        # stays open, it is what reconciliation will need.
+        self._keep_provider_reference(idempotency_key, prov_result)
+
         # 5. Transition based on provider outcome
         if prov_result.outcome == ProviderOutcome.CONFIRMED:
             try:
-                confirmed = self.confirm(idempotency_key)
+                confirmed = self._confirm_with_locks(idempotency_key, self._effect_evidence(
+                    prov_result, channel="PROVIDER_RESPONSE"))
             finally:
                 with self._active_dispatches_lock:
                     self._active_dispatches.discard(idempotency_key)
@@ -3373,6 +3452,7 @@ class DualKernelGovernor:
         try:
             recon = self.provider.reconcile(
                 idempotency_key=idempotency_key,
+                **({"provider_reference": record.provider_reference} if record.provider_reference else {}),
             )
         except Exception as e:
             self._record_reconciliation_query(record, None, e)
@@ -3389,6 +3469,7 @@ class DualKernelGovernor:
             }
 
         self._record_reconciliation_query(record, recon, None)
+        self._keep_provider_reference(idempotency_key, recon)
 
         # Provider calls may run concurrently (some providers require that for
         # bounded reconciliation); serialize only the settlement phase.
@@ -3490,7 +3571,10 @@ class DualKernelGovernor:
                                 "recommendation": "human_review",
                                 "reason": f"External effect confirmed but budget ownership needs reconciliation: {exc}",
                             }
-                    success, _prev = self.registry.transition_to(idempotency_key, OperationState.CONFIRMED)
+                    success, _prev = self.registry.transition_to(
+                        idempotency_key, OperationState.CONFIRMED,
+                        effect_evidence=self._effect_evidence(recon, channel="PROVIDER_RECONCILIATION"),
+                    )
                     if not success:
                         current = self.registry.get(idempotency_key)
                         return {
@@ -3778,7 +3862,81 @@ class DualKernelGovernor:
                         "reason": "Provider could not determine outcome.",
                     }
         
-    def confirm(self, idempotency_key: str) -> bool:
+    EFFECT_EVIDENCE_FORMAT = "tenir-gov/effect-evidence/1"
+
+    def _effect_evidence(self, result, *, channel: str) -> dict[str, Any]:
+        """What the runtime itself observed of a confirmed effect.
+
+        The provider's raw answer may carry personal data: only its digest is
+        kept, enough to recognise the answer if it is produced later.
+        """
+        raw, digest = getattr(result, "raw_response", None), ""
+        if raw:
+            try:
+                digest = sha256(json.dumps(
+                    raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+                ).encode("utf-8")).hexdigest()
+            except (TypeError, ValueError):
+                digest = ""
+        return {
+            "format": self.EFFECT_EVIDENCE_FORMAT, "outcome": "CONFIRMED",
+            "provider_reference": str(getattr(result, "provider_reference", "") or ""),
+            "source": type(self.provider).__name__, "channel": channel,
+            "verification": "OBSERVED_BY_RUNTIME",
+            "response_sha256": digest, "recorded_at": self._now_iso(),
+        }
+
+    def _keep_provider_reference(self, idempotency_key: str, result) -> None:
+        reference = getattr(result, "provider_reference", "")
+        if not isinstance(reference, str) or not reference.strip():
+            return
+        try:
+            self.registry.record_provider_reference(idempotency_key, reference)
+        except Exception:
+            # Losing the reference must not lose the outcome that comes with it.
+            self.ledger.append(
+                kernel="reconciliation", decision="REFERENCE_NOT_KEPT",
+                rationale=f"The provider reference {reference} could not be written to the registry.",
+                passage_id="", idempotency_key=idempotency_key,
+            )
+
+    def confirm(self, idempotency_key: str, *, provider_reference: str = "", source: str = "") -> bool:
+        """Close a dispatched attempt as CONFIRMED on a caller's evidence.
+
+        ``provider_reference`` is the provider's own reference of the effect,
+        ``source`` says who or what observed it. Both are kept with the
+        operation, marked DECLARED: the runtime did not observe them. Without
+        both, nothing is confirmed: a DISPATCHING attempt moves to UNKNOWN, its
+        budget is kept, the refusal is ledgered and False is returned, as
+        ``fail()`` does without proof. Prefer ``reconcile_unknown()``, where
+        the runtime asks the provider itself.
+        """
+        reference, observer = str(provider_reference or "").strip(), str(source or "").strip()
+        if not reference or not observer:
+            return self._refuse_confirmation_without_evidence(idempotency_key)
+        return self._confirm_with_locks(idempotency_key, {
+            "format": self.EFFECT_EVIDENCE_FORMAT, "outcome": "CONFIRMED",
+            "provider_reference": reference, "source": observer, "channel": "CALLER",
+            "verification": "DECLARED", "response_sha256": "", "recorded_at": self._now_iso(),
+        })
+
+    def _refuse_confirmation_without_evidence(self, idempotency_key: str) -> bool:
+        record = self.registry.get(idempotency_key)
+        if record is None or record.state not in (OperationState.DISPATCHING, OperationState.UNKNOWN):
+            return False
+        moved = ""
+        if record.state == OperationState.DISPATCHING:
+            success, _prev = self.registry.transition_to(idempotency_key, OperationState.UNKNOWN)
+            moved = "; DISPATCHING → UNKNOWN pending reconciliation" if success else ""
+        self.ledger.append(
+            kernel="composed", decision=Decision.HOLD.value,
+            rationale=("CONFIRMATION_REFUSED (provider_reference and source are required): not evidence "
+                       f"of an effect; budget kept{moved}."),
+            passage_id=record.passage_id, idempotency_key=idempotency_key,
+        )
+        return False
+
+    def _confirm_with_locks(self, idempotency_key: str, evidence: dict[str, Any]) -> bool:
         """Serialize confirmation with failure compensation across local processes."""
         with self._settlement_lock:
             try:
@@ -3786,13 +3944,13 @@ class DualKernelGovernor:
                     idempotency_key,
                     require_persistent=self.consensus_backend is not None,
                 ):
-                    return self._confirm_under_settlement_lock(idempotency_key)
+                    return self._confirm_under_settlement_lock(idempotency_key, evidence)
             except Exception:
                 # An unavailable durable coordination lock is an indeterminate
                 # settlement: fail closed without touching budget ownership.
                 return False
 
-    def _confirm_under_settlement_lock(self, idempotency_key: str) -> bool:
+    def _confirm_under_settlement_lock(self, idempotency_key: str, evidence: dict[str, Any]) -> bool:
         """Confirm an external effect only after durable budget ownership agrees."""
         record = self.registry.get(idempotency_key)
         if record is None or record.state not in (
@@ -3833,7 +3991,9 @@ class DualKernelGovernor:
                     return False
             except Exception:
                 return False
-        success, _prev = self.registry.transition_to(idempotency_key, OperationState.CONFIRMED)
+        success, _prev = self.registry.transition_to(
+            idempotency_key, OperationState.CONFIRMED, effect_evidence=evidence,
+        )
         return success
 
     def fail(self, idempotency_key: str, resource_id: str | None = None, amount: float = 0.0, *,
@@ -4535,10 +4695,15 @@ class DualKernelGovernor:
         # with existing_reservation_amount = 0. A re-adjudication that is
         # still insufficient reserves nothing. A HOLD that already holds its
         # reservation (5.7.6 HOLDs on complete evidence) is unchanged.
+        other_attempt = None
+        if not quarantine_retained:
+            composed_decision, composed_rationale, other_attempt = self._apply_attempt_rule(
+                idem_key, passage.passage_id, composed_decision, composed_rationale,
+            )
         held_record = self.registry.get(idem_key)
         still_evidence_hold = (
             composed_decision == Decision.HOLD.value
-            and bool((scoring_result or {}).get("insufficient_evidence"))
+            and (bool((scoring_result or {}).get("insufficient_evidence")) or other_attempt is not None)
         )
         reserved_now = False
         if (budget_in_scope and not quarantine_retained and not still_evidence_hold
@@ -4733,7 +4898,7 @@ class DualKernelGovernor:
                     scoring_result, membrane_result,
                     scoring_error=scoring_error, membrane_error=membrane_error,
                     budget_in_scope=budget_in_scope, budget_utilization=budget_utilization,
-                    policy=self.policy, gate_report=gate_report,
+                    policy=self.policy, gate_report=gate_report, other_attempt=other_attempt,
                 )
             self.registry.record_hold_causes(idem_key, causes)
 

@@ -29,6 +29,22 @@ FM-20 stays **Open**. The Raft backend still refuses production, staging, the mu
 
 **Limits.** `lifted_by` names a role and verifies nobody. An active quarantine still refuses a new operation, and an unregistered agent or resource is still a `HARD_VETO`. An object whose own posture is `HOLDING-FIRST`, or whose epistemic status is `invalid`, is still a kernel `HARD_VETO`. The schema 1.2 input is unchanged. Written with AI assistance, not reviewed independently.
 
+### Commit proof — one business operation, one effect, and what establishes it
+
+**Added.**
+
+- **A second attempt at the same operation waits for the first.** `adjudicate(..., operation_id=...)`, now also on `DualKernelCompositionClient`, names the business operation. Another idempotency key with the same `operation_id` is held while an earlier attempt is open, can be admitted once that attempt is closed without effect, and is refused (`HARD_VETO`) once it is `CONFIRMED`. It reserves no budget while it waits. The registry checks again under its own lock when the dispatch is claimed.
+- **Without an `operation_id`**, two attempts with the same action, resource, amount and non-empty payload may be the same operation: the second is held while the first is `UNKNOWN`, and is not dispatched while the first is being sent. Repeating an operation once the first is settled stays allowed. Two operations that are identical on purpose take two `operation_id`.
+- **What established a confirmed effect is kept with the operation**: `effect_evidence` (provider reference, source, channel, digest of the provider's raw answer, time), written in the same registry write as `CONFIRMED` and returned by `resume_existing`. The raw answer itself is not kept. The reference of an attempt still open is kept too (`provider_reference`) and passed to `provider.reconcile()`.
+- **`CompositionPolicy(admission_validity_seconds=...)`** bounds how long an admission allows a dispatch. Past it, dispatch refuses fail-closed, releases the reservation and closes the attempt, also after a restart. `None`, the default, keeps the 5.7.7 behaviour.
+
+**This changes behaviour.**
+
+- **`confirm(key)` without evidence no longer confirms.** It needs `provider_reference` and `source`; otherwise it returns `False`, a `DISPATCHING` operation moves to `UNKNOWN` and its budget is kept, as `fail()` already does without proof. Such evidence is recorded as `DECLARED`: the runtime did not observe it.
+- **Identical payloads sent at the same time** are no longer dispatched in parallel unless each names its own `operation_id`.
+
+**Limits.** Exactly-once still depends on the provider: an effect outside this registry, or an identity the caller words differently, is not seen. The expiry is checked when the dispatch is claimed, not when the provider acts. The search for another attempt reads every record of the registry. A provider that returns a reference must accept `reconcile(idempotency_key, provider_reference)`, as the protocol states. Written with AI assistance, not reviewed independently.
+
 ### Control gate — every ENFORCE act ends, a mandated person can approve or refuse one held operation, an act states what refusing costs
 
 The control gate (`DualKernelGovernor(control_gate=…)`, `tenir_governance/controls/`) exists on the 5.8 development line only. Gate contract `0.5-projet` adds the three guard-rails of the REG-ARCH admission policy v0.4-projet (articles PA-10, PA-12 and PA-13), which the owner adopted for the pilot on 2026-12-24. The schemas of contracts `0.2-projet` to `0.4-projet` are unchanged.
