@@ -789,7 +789,7 @@ def test_hold_manager_authorized_exit_cannot_override_quarantine(tmp_path):
     reg.set_quarantine(True, locked_by="incident", incident_id="case-exit")
     blocked = manager.authorize_exit(
         key, authorized_by="risk-officer", scope="payment",
-        authorization="ceremony-G-R5-001", approve=True,
+        authorization="ceremony-G-R5-001", reason="test", approve=True,
     )
     assert blocked["exited"] is False
     assert blocked["exit_receipt"] is None
@@ -801,7 +801,7 @@ def test_hold_manager_authorized_exit_cannot_override_quarantine(tmp_path):
     # Denying the unsafe operation remains available under quarantine.
     denied = manager.authorize_exit(
         key, authorized_by="risk-officer", scope="payment",
-        authorization="ceremony-G-R5-001", approve=False,
+        authorization="ceremony-G-R5-001", reason="test", approve=False,
     )
     assert denied["exited"] is True
     assert reg.get(key).state == OperationState.FAILED

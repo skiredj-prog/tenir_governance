@@ -4,15 +4,22 @@
 records (candidate requirement X7).
 
 ``gate``: the control gate. A Studio control file and its gate contract
-(``reg-translation-studio/contrat-porte/0.4-projet``, or ``0.3-projet``, ``0.2-projet``) are verified at load
+(``reg-translation-studio/contrat-porte/0.5-projet``, or ``0.4-projet``, ``0.3-projet``, ``0.2-projet``) are verified at load
 and evaluated before admission (PRE_ADMISSION) or before dispatch
 (PRE_DISPATCH), in SHADOW or ENFORCE mode; the outcome can only take
 permission away.
+
+``approval``: a mandated person's signed yes or no to one operation the gate
+holds, verified by the deployment, refused by default.
+
+``refusal_report``: what the gate's holds have cost so far, per control.
 
 Nothing in this package is released: it belongs to a local 5.8 development
 line, and every control it reads is a candidate, not admitted.
 """
 from .journal import export_journal, runtime_events
+from .approval import ApprovalRequest, ApprovalVerdict, ApprovalVerifier
+from .refusal_report import refusal_report
 from .gate import (
     ContractError, ControlGate, GateContract, GateEvaluation, GateReport,
     ENFORCE, ESCALATE, HOLD, NO_OBJECTION, PRE_ADMISSION, PRE_DISPATCH, SHADOW,
@@ -20,6 +27,7 @@ from .gate import (
 
 __all__ = [
     "export_journal", "runtime_events",
+    "ApprovalRequest", "ApprovalVerdict", "ApprovalVerifier", "refusal_report",
     "ContractError", "ControlGate", "GateContract", "GateEvaluation", "GateReport",
     "ENFORCE", "ESCALATE", "HOLD", "NO_OBJECTION", "PRE_ADMISSION", "PRE_DISPATCH", "SHADOW",
 ]

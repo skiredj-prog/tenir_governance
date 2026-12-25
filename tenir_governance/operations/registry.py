@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict, replace
 from enum import Enum
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 from uuid import uuid4
 
 from .payload_binding import EMPTY_PAYLOAD_HASH
@@ -179,6 +179,7 @@ class ExitReceipt:
     timestamp: str = ""
     authorization: str = ""  # e.g., "ceremony-G-R5-001", "risk-officer-override"
     reason: str = ""
+    verification: str = "DECLARED"  # D-05 status: stated by the caller, nobody checked who signed
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -421,6 +422,11 @@ class OperationRecord:
     # The first entry is the registration (state "created"). Appended last
     # to keep the positional constructor contract.
     state_history: list[dict] = field(default_factory=list)
+    # PA-12 (controls.approval): what persons were asked about this operation, every
+    # accepted answer, yes or no, and the yes that its admission, then its claim, relied on.
+    approval_requests: list[dict] = field(default_factory=list)
+    approval_answers: list[dict] = field(default_factory=list)
+    approvals: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -1005,6 +1011,7 @@ class DurableOperationRegistry:
         hold_record_changes: Mapping[str, Any] | None = None,
         commit_gate_verified: bool = False,
         admission_terms: Mapping[str, Any] | None = None,
+        approvals: list[dict] | None = None,
     ) -> tuple[bool, OperationState | None]:
         """Enforce shared quarantine even for direct registry admission calls.
 
@@ -1026,6 +1033,7 @@ class DurableOperationRegistry:
                     hold_record_changes=hold_record_changes,
                     commit_gate_verified=commit_gate_verified,
                     admission_terms=admission_terms,
+                    approvals=approvals,
                 )
         return self._transition_to_unchecked_quarantine(
             idempotency_key,
@@ -1035,6 +1043,7 @@ class DurableOperationRegistry:
             hold_record_changes=hold_record_changes,
             commit_gate_verified=commit_gate_verified,
             admission_terms=admission_terms,
+            approvals=approvals,
         )
 
     def _transition_to_unchecked_quarantine(
@@ -1047,6 +1056,7 @@ class DurableOperationRegistry:
         hold_record_changes: Mapping[str, Any] | None = None,
         commit_gate_verified: bool = False,
         admission_terms: Mapping[str, Any] | None = None,
+        approvals: list[dict] | None = None,
     ) -> tuple[bool, OperationState | None]:
         """Atomically transition an operation to a new state.
 
@@ -1081,6 +1091,9 @@ class DurableOperationRegistry:
         ``composed_decision`` (PASS or FLAG) and the ``flag_conditions`` the
         policy declared for a FLAG. They are what dispatch later enforces, so
         they are never persisted apart from the admission itself.
+
+        ``approvals`` (PA-12) records, in the same write as the transition, the
+        persons' yes that the admission or the claim relied on.
         """
         terms: dict[str, Any] = {}
         if admission_terms is not None:
@@ -1176,7 +1189,7 @@ class DurableOperationRegistry:
                 previous_hold_record = record.hold_record
                 previous_claimed_by = record.dispatch_claimed_by
                 previous_terms = (record.composed_decision, list(record.flag_conditions),
-                                  record.flag_conditions_met)
+                                  record.flag_conditions_met, list(record.approvals))
                 previous_updated_at = record.updated_at
                 previous_history = list(record.state_history)
                 record.state = new_state
@@ -1194,6 +1207,8 @@ class DurableOperationRegistry:
                     # A fresh admission (first or after HOLD) starts with no
                     # acknowledgement: dispatch must obtain it again.
                     record.flag_conditions_met = None
+                if approvals is not None:
+                    record.approvals = [dict(a) for a in approvals]
                 try:
                     self._persist()
                 except BaseException:
@@ -1210,7 +1225,7 @@ class DurableOperationRegistry:
                         record.hold_record = previous_hold_record
                         record.dispatch_claimed_by = previous_claimed_by
                         (record.composed_decision, record.flag_conditions,
-                         record.flag_conditions_met) = previous_terms
+                         record.flag_conditions_met, record.approvals) = previous_terms
                     raise
                 return True, prev_state
             finally:
@@ -1367,6 +1382,39 @@ class DurableOperationRegistry:
                     return False
                 record.non_execution_attested = value
                 self._persist()
+                return True
+            finally:
+                if flock:
+                    flock.close()
+
+    def record_approval_dialogue(self, idempotency_key: str, *, asked: Iterable[dict] = (),
+                                 answered: Iterable[dict] = ()) -> bool:
+        """Add what persons were asked about a waiting operation, and what they answered (PA-12).
+
+        Nothing is replaced or removed, and nothing is written twice. False when the operation
+        no longer waits: an answer that comes too late changes nothing.
+        """
+        with self._lock:
+            if self._corrupted:
+                raise RuntimeError("Registry store is corrupted — refuse to record an answer.")
+            flock = self._lock_file()
+            try:
+                if self._store_path and os.path.exists(self._store_path):
+                    self._load()
+                record = self._records.get(idempotency_key)
+                if record is None or not (record.state.is_holding or record.state == OperationState.RESERVED):
+                    return False
+                before = record.approval_requests, record.approval_answers
+                known = {r["hold_ref"] for r in before[0]}, {r["record_sha256"] for r in before[1]}
+                new = ([dict(r) for r in asked if r["hold_ref"] not in known[0]],
+                       [dict(r) for r in answered if r["record_sha256"] not in known[1]])
+                if any(new):
+                    record.approval_requests, record.approval_answers = before[0] + new[0], before[1] + new[1]
+                    try:
+                        self._persist()
+                    except BaseException:
+                        record.approval_requests, record.approval_answers = before
+                        raise
                 return True
             finally:
                 if flock:

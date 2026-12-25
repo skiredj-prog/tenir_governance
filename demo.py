@@ -279,12 +279,13 @@ else:
 
 # Authorized exit from ESCALATED
 print()
-step("Risk officer authorizes exit with signed exit receipt...")
+step("Risk officer authorizes exit (name, scope, reference and motive are recorded, not verified)...")
 exit_result = client.governor.authorize_exit(
     esc_key,
     authorized_by="ciso@org",
     scope="post-incident-review",
     authorization="ceremony-G-R5-001",
+    reason="incident reviewed; the operation goes back to adjudication",
 )
 detail(f"Exited:              {exit_result.get('exited')}")
 detail(f"Operation state:     {exit_result.get('operation_state')}")
@@ -293,7 +294,7 @@ detail(f"State after exit:    {record4.state.value}")
 
 exit_rec = client.governor.hold_manager.get_hold_record(esc_key)
 if exit_rec and hasattr(exit_rec, 'exit_receipt') and exit_rec.exit_receipt:
-    detail(f"Exit receipt signed by: {exit_rec.exit_receipt.authorized_by}")
+    detail(f"Exit receipt names:   {exit_rec.exit_receipt.authorized_by} ({exit_rec.exit_receipt.verification}, not signed)")
     detail(f"Authorization:        {exit_rec.exit_receipt.authorization}")
 
 # An approved exit returns the operation to HOLD: the authorization is
