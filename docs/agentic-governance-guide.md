@@ -135,7 +135,57 @@ Ce que `τ_K` change : un HOLD n'est plus un état sans fin. À l'échéance, l'
 | `HOLD`       | HOLDING-FIRST    | Preuve manquante ou budget près de la limite|
 | `HARD_VETO`  | HOLDING-FIRST    | Risque concluant ou invariant violé — bloc |
 
-**Fail-closed :** si un noyau lève une exception, le résultat est `HOLD`, jamais `PASS`.
+**Fail-closed :** si un noyau lève une exception, le résultat est `HOLD`, jamais `PASS`. Depuis la ligne 5.8, une règle `hard` impossible à évaluer donne aussi `HOLD` ; une règle évaluée et violée reste un `HARD_VETO`.
+
+### Ce que dit un HOLD (ligne 5.8)
+
+Une opération en attente porte un champ `hold` : pour chaque cause, son code, la preuve demandée, ce qui met fin à l'attente et qui peut l'apporter ; et l'échéance, si la politique déclare un `τ_K`. Ce champ est conservé avec l'opération.
+
+```python
+from tenir_governance import (Agent, DualKernelGovernor, MembraneState, Passage,
+                              ScoringKernelAdapter, TransitionMembrane)
+from tenir_governance.composition import CompositionPolicy
+from tenir_kernel.kernel import TenirKernel
+
+etat = MembraneState()
+etat.register_agent(Agent(agent_id="alice", authority_score=0.9))
+gouverneur = DualKernelGovernor(
+    ScoringKernelAdapter(TenirKernel()), TransitionMembrane(etat),
+    policy=CompositionPolicy(flag_conditions=("revue humaine de l'effet sous 24 h",),
+                             hold_tau_k_seconds=4 * 3600, hold_tau_k_source="SLA (exemple)"))
+paiement = Passage(passage_id="p-hold", idempotency_key="hold-1", agent_id="alice", action_type="payment")
+mesures = dict(pressure=0.2, velocity=0.2, capacity=0.9, option_space=0.9, context_fit=1.0,
+               evidence_quality=1.0, irreversibility_materiality=0.0)
+
+attente = gouverneur.adjudicate(paiement, **mesures)["hold"]      # l'autorité n'est pas mesurée
+cause = attente["causes"][0]
+assert cause["code"] == "MISSING_MEASURE" and cause["required_evidence"] == ["authority"]
+print(cause["exit_condition"], "|", cause["lifted_by"], "|", attente["deadline"])
+assert gouverneur.resume_existing("hold-1")["hold"] == attente     # relu dans le registre
+
+suite = gouverneur.resolve_hold("hold-1", passage=paiement, **mesures, authority=0.9)
+assert suite["operation_state"] == "reserved" and "hold" not in suite
+```
+
+`lifted_by` nomme un rôle du déploiement ; le runtime ne vérifie pas qui le tient. Un délai dépassé n'est pas un veto : le résultat porte `hold_outcome="EXPIRED"` et le grand livre `HOLD_EXPIRED`. L'opération reste fermée (`FAILED`) et ne peut plus être envoyée.
+
+### Un reçu signé par décision (ligne 5.8, extra `receipts`)
+
+Avec un `ReceiptSigner`, chaque décision rend un `decision_receipt` signé, que l'on vérifie sans accès au runtime. Une admission sans reçu valide n'est pas envoyée. La clé ML-DSA-65 est facultative. Un reçu prouve qui a décidé quoi, pas que les mesures étaient vraies ni que l'effet a eu lieu.
+
+```text
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from tenir_governance.receipts import ReceiptSigner, verify_receipt
+
+signataire = ReceiptSigner({"decisions-2026": Ed25519PrivateKey.generate(),       # exemple : en service, la clé
+                            "decisions-2026-pq": MLDSA65PrivateKey.generate()})   # vient de votre coffre
+gouverneur = DualKernelGovernor(..., receipt_signer=signataire)
+recu = gouverneur.adjudicate(...)["decision_receipt"]
+verify_receipt(recu, signataire.public_keys(), require=("ed25519", "ml-dsa-65")).valid
+```
+
+En ligne de commande : `python -m tenir_governance.receipts recu.json cles.json --require ml-dsa-65`.
 
 ---
 
@@ -180,7 +230,10 @@ consumed0, reserved0 = budget.consumed, budget.reserved
 # Étape 3, trois issues possibles, chacune sur sa propre opération.
 # 3a : Confirmer (DISPATCHING → CONFIRMED — l'effet a eu lieu)
 p_a = admit_and_dispatch(25.0)
-assert client.confirm(p_a.idempotency_key) is True
+# Depuis la ligne 5.8, confirmer demande la référence donnée par le fournisseur
+# et le nom de qui l'a observée ; sans eux, l'opération passe en UNKNOWN.
+assert client.confirm(p_a.idempotency_key, provider_reference="VIR-2026-001",
+                      source="relevé bancaire lu par l'opérateur") is True
 assert client.governor.registry.get(p_a.idempotency_key).state.value == "confirmed"
 assert budget.consumed == consumed0 + 25.0
 
@@ -508,7 +561,7 @@ assert "Duplicate" in r2["composed_rationale"]
 | `client.adjudicate(passage, **kwargs)` | Adjudique — retourne le dict implementation-level |
 | `client.adjudicate_schema(passage, **kwargs)` | Adjudique — retourne le dict conforme schema 1.2 |
 | `client.dispatch(key, resource_id, amount, flag_conditions_met=None)` | Claim atomique DISPATCHING. Admise sous FLAG, l'opération exige l'acquittement de chaque condition déclarée (persisté, au grand livre). Sur la politique par défaut, le mandat (agent, délégation, limite de budget, version de politique) est revalidé avant la revendication ; un changement refuse en fail-closed et libère la réservation |
-| `client.confirm(key)` | DISPATCHING → CONFIRMED |
+| `client.confirm(key, provider_reference=..., source=...)` | DISPATCHING → CONFIRMED, preuve conservée ; sans preuve, UNKNOWN |
 | `client.fail(key, resource_id, amount, non_execution_attested=None)` | → FAILED + libère/refund le budget. Après dispatch, exige une `NonExecutionAttestation` signée (`sign_non_execution_attestation`) que l'`attestation_verifier` du client authentifie ; la copie vérifiée est persistée avec l'opération. Sans elle, ou si elle ne se vérifie pas → UNKNOWN, budget retenu, refus au grand livre, renvoie False |
 | `client.mark_unknown(key)` | DISPATCHING → UNKNOWN, budget retenu jusqu'à réconciliation |
 | `client.resume_existing(key)` | Reprend une opération existante |

@@ -63,6 +63,12 @@ class CompositionPolicy:
             the reservation is released and the attempt ends FAILED with
             CONFIRMED_NONEXECUTION. False restores the 5.7.5 behaviour, where
             a mandate withdrawn after admission could still dispatch.
+        admission_validity_seconds: How long an admission allows a dispatch,
+            from the moment it is granted. None (default) declares no bound:
+            the runtime invents none. When set, an admission that has expired
+            refuses fail-closed at dispatch, like a withdrawn mandate, whatever
+            ``revalidate_mandate_at_dispatch`` says. τ_K bounds the wait before
+            an admission; this bounds the admission itself.
     """
     version: str = "composition-v1.0.0"
     budget_escalation_threshold: float = 0.85
@@ -73,6 +79,7 @@ class CompositionPolicy:
     hold_tau_k_source: str = ""
     flag_conditions: tuple[str, ...] = ()
     revalidate_mandate_at_dispatch: bool = True
+    admission_validity_seconds: float | None = None
     # Full verification of the decision ledger (every entry, every link, from
     # GENESIS) before every dispatch. The per-decision `ledger_valid` is
     # incremental since the 5.7.7 candidate; this one closes its declared
@@ -89,6 +96,11 @@ class CompositionPolicy:
         assert 0.0 <= self.budget_escalation_threshold <= 1.0, (
             "budget_escalation_threshold must be in [0.0, 1.0]"
         )
+        if self.admission_validity_seconds is not None:
+            validity = self.admission_validity_seconds
+            if (isinstance(validity, bool) or not isinstance(validity, (int, float))
+                    or not math.isfinite(validity) or validity <= 0):
+                raise ValueError("admission_validity_seconds must be a finite number of seconds > 0, or None")
         if self.hold_tau_k_seconds is not None:
             tau = self.hold_tau_k_seconds
             if isinstance(tau, bool) or not isinstance(tau, (int, float)):

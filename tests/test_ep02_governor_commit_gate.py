@@ -638,7 +638,7 @@ def test_provider_confirmation_terminal_write_recovers_with_durable_budget(tmp_p
         commit_authority=service,
         require_commit_authorization=True,
     )
-    assert recovered.confirm("idem-1") is True
+    assert recovered.confirm("idem-1", provider_reference="ref-1", source="test") is True
     final = recovered_registry.get("idem-1")
     assert final.state == OperationState.CONFIRMED
     assert final.budget_reserved is False

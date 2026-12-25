@@ -13,6 +13,14 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 
+class NotEvaluated(str):
+    """Reason of an invariant whose predicate raised: nobody knows whether it holds.
+
+    A ``str``, so ``evaluate`` still returns ``(False, reason)``; the membrane
+    reads the type to hold the operation instead of calling the rule violated.
+    """
+
+
 @dataclass(frozen=True)
 class MissionInvariant:
     """A global constraint that must hold across the system.
@@ -22,6 +30,7 @@ class MissionInvariant:
         description: Human-readable description.
         predicate: A callable that takes a system state dict and returns bool.
         severity: "hard" (HARD_VETO on violation) or "soft" (FLAG on violation).
+            A hard invariant that cannot be evaluated is a HOLD, never a PASS.
     """
     invariant_id: str
     description: str
@@ -34,6 +43,7 @@ class MissionInvariant:
         Returns:
             (True, None) if the invariant holds.
             (False, reason) if violated.
+            (False, NotEvaluated(reason)) if the predicate raised.
         """
         try:
             holds = self.predicate(system_state)
@@ -41,4 +51,4 @@ class MissionInvariant:
                 return True, None
             return False, f"Invariant '{self.invariant_id}' violated: {self.description}"
         except Exception as e:
-            return False, f"Invariant '{self.invariant_id}' evaluation error: {e}"
+            return False, NotEvaluated(f"Invariant '{self.invariant_id}' evaluation error: {e}")

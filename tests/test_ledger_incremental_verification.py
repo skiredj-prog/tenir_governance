@@ -352,9 +352,9 @@ def test_a_repaired_chain_closes_the_incident_at_the_claim_and_a_later_alteratio
     gov, _ = _dispatching_governor()
     pay = {"action_type": "payment"}
     keys = []
-    for _ in range(3):
+    for n in range(3):
         p = Passage(agent_id="alice", action_type="payment", amount=10.0)
-        gov.adjudicate(p, **M_OK, payload=pay, resource_id="budget", amount=10.0)
+        gov.adjudicate(p, **M_OK, payload=pay, resource_id="budget", amount=10.0, operation_id=f"order-{n}")
         keys.append(p.idempotency_key)
     vetoes = lambda: [e for e in gov.ledger.entries
                       if e.kernel == "api" and "LEDGER_INTEGRITY_FAILED" in e.rationale]
@@ -403,9 +403,9 @@ def test_without_a_claim_or_an_audit_between_two_alterations_one_entry_still_cov
     gov, _ = _dispatching_governor()
     pay = {"action_type": "payment"}
     keys = []
-    for _ in range(3):
+    for n in range(3):
         p = Passage(agent_id="alice", action_type="payment", amount=10.0)
-        gov.adjudicate(p, **M_OK, payload=pay, resource_id="budget", amount=10.0)
+        gov.adjudicate(p, **M_OK, payload=pay, resource_id="budget", amount=10.0, operation_id=f"order-{n}")
         keys.append(p.idempotency_key)
     vetoes = lambda: [e for e in gov.ledger.entries
                       if e.kernel == "api" and "LEDGER_INTEGRITY_FAILED" in e.rationale]
@@ -433,9 +433,9 @@ def test_each_repeated_cycle_of_alteration_and_repair_writes_its_own_audit_entry
     gov, _ = _dispatching_governor()
     pay = {"action_type": "payment"}
     keys = []
-    for _ in range(2 * cycles):
+    for n in range(2 * cycles):
         p = Passage(agent_id="alice", action_type="payment", amount=10.0)
-        gov.adjudicate(p, **M_OK, payload=pay, resource_id="budget", amount=10.0)
+        gov.adjudicate(p, **M_OK, payload=pay, resource_id="budget", amount=10.0, operation_id=f"order-{n}")
         keys.append(p.idempotency_key)
     vetoes = lambda: [e for e in gov.ledger.entries
                       if e.kernel == "api" and "LEDGER_INTEGRITY_FAILED" in e.rationale]
