@@ -63,6 +63,7 @@ from ..operations.registry import (
 )
 from ..operations.hold import HoldManager, missing_exit_fields
 from ..operations.payload_binding import canonical_payload_hash
+from .hold_detail import causes_of, hold_view, quarantine_cause, reconciliation_cause
 from .errors import InvalidArgumentError
 from ..assessment.assessor import PostExecutionAssessor, AssessmentReport
 from ..runtime_clock import utc_isoformat
@@ -457,6 +458,9 @@ class ScoringKernelAdapter:
             # geometry complete, but they are declared, not measured (decision 2).
             "declared_unmeasured": list(unmeasured),
             "unmeasured_axes": list(non_finite),
+            # Why the kernel itself waits, when it does (a geometry that reads
+            # a coordinate this adapter does not supply).
+            "hold_causes": list((tk_result.get("hold") or {}).get("causes", ())),
         }
 
     # Adapter input name -> geometry axis name, where they differ.
@@ -549,6 +553,7 @@ class ScoringKernelAdapter:
             "decision": decision,
             "rationale": " ".join(hard + [reason]),
             "insufficient_evidence": not hard,
+            "unknown_inputs": [n for n in named if n in unknown],
             # An unknown input is reported as null (decision 6), never as a placeholder.
             "authority": measured.get("authority"),
             "context_fit": measured.get("context_fit"),
@@ -1080,14 +1085,21 @@ class DualKernelGovernor:
                     # Do not invent a τ_K here: this generic Governor has no
                     # organization-owned SLA. The bound reaches the HOLD only
                     # when the versioned policy declares it (RN-001 §2a).
+                    hold_causes = causes_of(
+                        scoring_result, membrane_result,
+                        scoring_error=scoring_error, membrane_error=membrane_error,
+                        budget_in_scope=budget_in_scope, budget_utilization=budget_utilization,
+                        policy=self.policy, gate_report=gate_report,
+                    )
                     if self.policy.hold_tau_k_seconds is not None:
                         hold_entry = self.hold_manager.enter_hold(
                             idem_key,
                             tau_k_seconds=float(self.policy.hold_tau_k_seconds),
                             tau_k_source=self.policy.hold_tau_k_source,
+                            causes=hold_causes,
                         )
                     else:
-                        hold_entry = self.hold_manager.enter_hold(idem_key)
+                        hold_entry = self.hold_manager.enter_hold(idem_key, causes=hold_causes)
                     if not hold_entry["entered"]:
                         composed_rationale = (
                             "HOLD decision could not initialize the lifecycle record: "
@@ -1134,6 +1146,7 @@ class DualKernelGovernor:
                     "ledger_entries": self.ledger.entry_count,
                     "ledger_valid": self.ledger.verify_new_entries(),
                     **self._flag_fields(composed_decision, scoring_result),
+                    **self._hold_field(final_record),
                 }
 
         if external_reservation_attempted and composed_decision == Decision.HARD_VETO.value:
@@ -1269,6 +1282,13 @@ class DualKernelGovernor:
         "conditional authorization cannot be stated (RFC-0 §4, decision 3); held, "
         "not admitted. Declare CompositionPolicy.flag_conditions or re-adjudicate."
     )
+
+    @staticmethod
+    def _hold_field(record: OperationRecord | None) -> dict[str, Any]:
+        """``hold`` for an operation that waits, read from its durable record; nothing otherwise."""
+        if record is None or record.state not in (OperationState.HOLD, OperationState.ESCALATED):
+            return {}
+        return {"hold": hold_view(record)}
 
     def _apply_flag_condition_rule(self, composed_decision: str, rationale: str) -> tuple[str, str]:
         """RFC-0 §4 (5.7.6): a FLAG admits only under declared conditions.
@@ -2050,6 +2070,7 @@ class DualKernelGovernor:
                 "passage_id": record.passage_id,
                 "tau_k_remaining": tau_status.get("tau_k_remaining", 0.0),
                 "tau_k_expired": tau_status.get("expired", False),
+                **self._hold_field(record),
             }
         elif state == OperationState.RESERVED:
             if self._quarantine_blocks():
@@ -2196,6 +2217,9 @@ class DualKernelGovernor:
                 "reason": "Operation already FAILED. Return existing result, do not retry automatically.",
                 "operation_state": state.value,
                 "passage_id": record.passage_id,
+                # A delay that ran out is not a rule that was violated.
+                **({"hold_outcome": "EXPIRED"}
+                   if record.hold_record and record.hold_record.exit_reason == "expired" else {}),
             }
         elif state == OperationState.UNKNOWN:
             return {
@@ -2217,6 +2241,7 @@ class DualKernelGovernor:
                 "operation_state": state.value,
                 "passage_id": record.passage_id,
                 "hold_record": record.hold_record.to_dict() if record.hold_record else None,
+                **self._hold_field(record),
             }
         else:
             return {
@@ -4568,6 +4593,8 @@ class DualKernelGovernor:
             if error:
                 composed_rationale = retained_rationale + " Reservation taken at re-adjudication could not be released; reconciliation required: " + error
 
+        decided = composed_decision  # before the transitions, which may still retain the HOLD
+        quarantine_at_claim = False
         if composed_decision in (Decision.PASS.value, Decision.FLAG.value):
             # Serialize the final admission, not the potentially slow kernel
             # evaluation. The reservation is the HOLD's (5.7.6) or the one
@@ -4577,6 +4604,7 @@ class DualKernelGovernor:
                     if self._quarantine_blocks():
                         # A lock activated during scoring: retain HOLD even
                         # when both kernels would otherwise permit admission.
+                        quarantine_at_claim = True
                         composed_decision = Decision.HOLD.value
                         composed_rationale = (
                             "QUARANTINE_LOCK activated during HOLD re-adjudication; "
@@ -4692,12 +4720,22 @@ class DualKernelGovernor:
                 else:
                     composed_decision = Decision.HOLD.value
                     composed_rationale = "HARD_VETO re-adjudication lost the terminal transition race; budget unchanged."
-        elif composed_decision == Decision.HOLD.value:
-            # Still HOLD — update the hold record's timestamp
-            if record := self.registry.get(idem_key):
-                if record.hold_record:
-                    # Keep the original hold_start — τ_K continues counting
-                    pass
+
+        if composed_decision == Decision.HOLD.value:
+            # Still HOLD: keep why it waits now. hold_start does not move, so
+            # τ_K keeps counting from the first HOLD.
+            if quarantine_retained or quarantine_at_claim:
+                causes = [quarantine_cause(composed_rationale)]
+            elif decided != Decision.HOLD.value:
+                causes = [reconciliation_cause(composed_rationale)]
+            else:
+                causes = causes_of(
+                    scoring_result, membrane_result,
+                    scoring_error=scoring_error, membrane_error=membrane_error,
+                    budget_in_scope=budget_in_scope, budget_utilization=budget_utilization,
+                    policy=self.policy, gate_report=gate_report,
+                )
+            self.registry.record_hold_causes(idem_key, causes)
 
         return {
             "passage_id": passage.passage_id,
@@ -4718,6 +4756,7 @@ class DualKernelGovernor:
             "ledger_entries": self.ledger.entry_count,
             "ledger_valid": self.ledger.verify_new_entries(),
             **self._flag_fields(composed_decision, scoring_result),
+            **self._hold_field(self.registry.get(idem_key)),
             "hold_resolved": hold_resolved,
             **({"control_gate": gate_report.as_list(),
                 "escalation_requested": gate_report.escalation_requested,
@@ -5028,6 +5067,10 @@ class DualKernelGovernor:
             }
 
     # -- τ_K as a fail-safe bound (RN-001 §2a) ------------------------------
+    # Ledger label of an exhausted HOLD: the attempt is closed fail-closed like
+    # a veto, but the record says the delay ran out, not that a rule was broken.
+    HOLD_EXPIRED = "HOLD_EXPIRED"
+
     def _tau_k_exhausted(self, record: OperationRecord) -> bool:
         """True when a held operation's τ_K is exhausted at an advance point.
 
@@ -5075,6 +5118,7 @@ class DualKernelGovernor:
             "escalated": False,
             "dispatched": False,
             "tau_k_expired": True,
+            "hold_outcome": "EXPIRED",
             "advance_point": point,
         }
         if release_error:
@@ -5082,11 +5126,11 @@ class DualKernelGovernor:
                       "budget reconciliation required; " + release_error)
             self.ledger.append(
                 kernel="hold_lifecycle",
-                decision=Decision.HARD_VETO.value,
+                decision=self.HOLD_EXPIRED,
                 rationale=reason,
                 passage_id=record.passage_id,
                 idempotency_key=idempotency_key,
-                composed_decision=Decision.HARD_VETO.value,
+                composed_decision=Decision.HOLD.value,
             )
             return {
                 **base,
@@ -5116,16 +5160,18 @@ class DualKernelGovernor:
         )
         self.ledger.append(
             kernel="hold_lifecycle",
-            decision=Decision.HARD_VETO.value,
+            decision=self.HOLD_EXPIRED,
             rationale=reason,
             passage_id=record.passage_id,
             idempotency_key=idempotency_key,
-            composed_decision=Decision.HARD_VETO.value,
+            composed_decision=Decision.HOLD.value,
         )
         return {
             **base,
             "operation_state": current.state.value if current else None,
-            "composed_decision": Decision.HARD_VETO.value,
+            # The last decision taken on the evidence. No rule was found
+            # violated: the time ran out, and hold_outcome says so.
+            "composed_decision": Decision.HOLD.value,
             "execution_record": "CONFIRMED_NONEXECUTION" if success else None,
             "reason": reason,
         }

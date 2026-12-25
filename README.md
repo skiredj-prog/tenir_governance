@@ -215,6 +215,7 @@ With the default kernel policy (`tenir_kernel.KernelPolicy`):
 | `S ≥ flag_below` and no constraint violated            | `PASS`         | `allow`                  | `allow`                                   |
 | `hard_veto_below < S < flag_below`, or a soft constraint violated | `FLAG` | `allow_with_alert`  | `allow_with_alert`                        |
 | `S ≤ hard_veto_below`, or a hard constraint violated   | `HARD_VETO`    | `block`                  | `allow_with_intended_block`               |
+| A coordinate or a required human verification is missing, and nothing measured is conclusive (5.8 line; `HARD_VETO` before) | `HOLD` | `hold` | `allow_with_intended_hold` |
 
 Default thresholds of `tenir_kernel.KernelPolicy`:
 
@@ -226,7 +227,7 @@ flag_below       = 0.90
 
 The constraints are the facets of the kernel's reference geometry (authority floor, context-fit floor, irreversibility-authority boundary, evidence-quality floor, load-capacity envelope).
 
-On the governed path, the adapter runs the kernel in `ENFORCE` mode and the composition adds `HOLD`: a scoring `HARD_VETO` refuses the operation, a FLAG stands only under declared conditions, and missing evidence leads to `HOLD` unless a conclusive veto applies.
+On the governed path, the adapter runs the kernel in `ENFORCE` mode and the composition adds its own `HOLD`, kept with the operation: a scoring `HARD_VETO` refuses the operation, a FLAG stands only under declared conditions, and missing evidence leads to `HOLD` unless a conclusive veto applies.
 
 Thresholds are **policy parameters**, not universal constants.
 
@@ -302,6 +303,8 @@ print(adjudicate(reviewed, option_space=0.9, **without_irreversibility))  # ('HO
 3. Without `option_space`, the call is held for insufficient evidence.
 4. Omitting `irreversibility_materiality` holds this booking. The 5.7.6 default was `0.0`. In 5.7.7 a missing value is unknown. A conclusive veto, such as measured capacity of zero, still takes precedence.
 
+On the 5.8 line, an operation that waits also returns `result["hold"]`: every cause with its code, the evidence it needs, what ends the wait and who can end it, plus the deadline when the policy declares a τ_K. `resume_existing(key)` returns the same after a restart.
+
 The [guide](docs/agentic-governance-guide.md) continues with dispatch, the acknowledgement, signed proofs of non-execution, mandate re-validation and the resolution of a HOLD.
 
 ## Defaults that change what a caller sees
@@ -318,7 +321,7 @@ The [guide](docs/agentic-governance-guide.md) continues with dispatch, the ackno
 | `ledger_full_verification_at_dispatch=True` | The whole hash chain is re-verified before every dispatch claim, under the quarantine gate: linear in the ledger, once per claim | Keep it on; `False` leaves the full verification to the caller's `verify_ledger()` |
 | Registry without `store_path` | Operation records live in process memory | `DurableOperationRegistry(store_path=...)` |
 | `HashChainedLedger` | Decision entries are SHA-256 hash-chained, without key or signature, in process memory | Keep your own durable, signed record if you need one |
-| Monitoring client and kernel API | `SHADOW_PASSIVE`: a `HARD_VETO` is reported as `allow_with_intended_block` and nothing is blocked | `operating_mode="ENFORCE"` (client) or `TENIR_MODE=ENFORCE` (API), or the governed path |
+| Monitoring client and kernel API | `SHADOW_PASSIVE`: a `HARD_VETO` is reported as `allow_with_intended_block`, a kernel `HOLD` as `allow_with_intended_hold`, and nothing is blocked | `operating_mode="ENFORCE"` (client) or `TENIR_MODE=ENFORCE` (API), or the governed path |
 
 ## Known limits of this line
 
@@ -377,7 +380,7 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/adjudicate \
 
 When the local demo is over, stop the server you started with `kill "$TENIR_SERVER_PID"` and clear the shell variables with `unset TENIR_API_TOKEN TENIR_SERVER_PID`.
 
-The response carries `decision`, `execution_disposition` and `execution_allowed`. The API runs in `SHADOW_PASSIVE` unless `TENIR_MODE=ENFORCE`.
+The response carries `decision`, `execution_disposition` and `execution_allowed`. On the 5.8 line a `HOLD` also carries `hold`: what is missing and who can supply it. The kernel keeps no state, so that `hold` has no deadline; submit the completed object again. The API runs in `SHADOW_PASSIVE` unless `TENIR_MODE=ENFORCE`.
 
 ## Monitoring client
 

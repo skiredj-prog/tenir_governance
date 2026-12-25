@@ -217,6 +217,10 @@ class HoldRecord:
         execution_record: canonical record of what is known of the effect at
                      closure ("CONFIRMED_NONEXECUTION" when the attempt was
                      never dispatched). The runtime label stays FAILED.
+        causes: why the operation waits, one mapping per cause (code, source,
+                     detail, required_evidence, exit_condition, lifted_by; see
+                     composition.hold_detail). Empty in a record written
+                     before 5.8.
     """
     hold_start: str = ""
     tau_k_seconds: float = 0.0
@@ -229,6 +233,7 @@ class HoldRecord:
     exhaustion_disposition: str = ""
     exhausted_at: str = ""
     execution_record: str = ""
+    causes: list = field(default_factory=list)
 
     @property
     def is_escalated(self) -> bool:
@@ -1415,6 +1420,37 @@ class DurableOperationRegistry:
                     except BaseException:
                         record.approval_requests, record.approval_answers = before
                         raise
+                return True
+            finally:
+                if flock:
+                    flock.close()
+
+    def record_hold_causes(self, idempotency_key: str, causes: list[dict]) -> bool:
+        """Replace the causes of an operation still in HOLD, after a re-adjudication.
+
+        The start of the HOLD and its τ_K do not move: a new cause does not
+        give more time. Returns False when the operation is not in HOLD.
+        """
+        value = json.loads(json.dumps(list(causes)))
+        with self._lock:
+            if self._corrupted:
+                raise RuntimeError("Registry store is corrupted — refuse to record HOLD causes.")
+            flock = self._lock_file()
+            try:
+                if self._store_path and os.path.exists(self._store_path):
+                    self._load()
+                record = self._records.get(idempotency_key)
+                if record is None or record.state != OperationState.HOLD or record.hold_record is None:
+                    return False
+                before = record.hold_record.causes
+                if before == value:
+                    return True
+                record.hold_record.causes = value
+                try:
+                    self._persist()
+                except BaseException:
+                    record.hold_record.causes = before
+                    raise
                 return True
             finally:
                 if flock:

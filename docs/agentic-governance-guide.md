@@ -135,7 +135,39 @@ Ce que `τ_K` change : un HOLD n'est plus un état sans fin. À l'échéance, l'
 | `HOLD`       | HOLDING-FIRST    | Preuve manquante ou budget près de la limite|
 | `HARD_VETO`  | HOLDING-FIRST    | Risque concluant ou invariant violé — bloc |
 
-**Fail-closed :** si un noyau lève une exception, le résultat est `HOLD`, jamais `PASS`.
+**Fail-closed :** si un noyau lève une exception, le résultat est `HOLD`, jamais `PASS`. Depuis la ligne 5.8, une règle `hard` impossible à évaluer donne aussi `HOLD` ; une règle évaluée et violée reste un `HARD_VETO`.
+
+### Ce que dit un HOLD (ligne 5.8)
+
+Une opération en attente porte un champ `hold` : pour chaque cause, son code, la preuve demandée, ce qui met fin à l'attente et qui peut l'apporter ; et l'échéance, si la politique déclare un `τ_K`. Ce champ est conservé avec l'opération.
+
+```python
+from tenir_governance import (Agent, DualKernelGovernor, MembraneState, Passage,
+                              ScoringKernelAdapter, TransitionMembrane)
+from tenir_governance.composition import CompositionPolicy
+from tenir_kernel.kernel import TenirKernel
+
+etat = MembraneState()
+etat.register_agent(Agent(agent_id="alice", authority_score=0.9))
+gouverneur = DualKernelGovernor(
+    ScoringKernelAdapter(TenirKernel()), TransitionMembrane(etat),
+    policy=CompositionPolicy(flag_conditions=("revue humaine de l'effet sous 24 h",),
+                             hold_tau_k_seconds=4 * 3600, hold_tau_k_source="SLA (exemple)"))
+paiement = Passage(passage_id="p-hold", idempotency_key="hold-1", agent_id="alice", action_type="payment")
+mesures = dict(pressure=0.2, velocity=0.2, capacity=0.9, option_space=0.9, context_fit=1.0,
+               evidence_quality=1.0, irreversibility_materiality=0.0)
+
+attente = gouverneur.adjudicate(paiement, **mesures)["hold"]      # l'autorité n'est pas mesurée
+cause = attente["causes"][0]
+assert cause["code"] == "MISSING_MEASURE" and cause["required_evidence"] == ["authority"]
+print(cause["exit_condition"], "|", cause["lifted_by"], "|", attente["deadline"])
+assert gouverneur.resume_existing("hold-1")["hold"] == attente     # relu dans le registre
+
+suite = gouverneur.resolve_hold("hold-1", passage=paiement, **mesures, authority=0.9)
+assert suite["operation_state"] == "reserved" and "hold" not in suite
+```
+
+`lifted_by` nomme un rôle du déploiement ; le runtime ne vérifie pas qui le tient. Un délai dépassé n'est pas un veto : le résultat porte `hold_outcome="EXPIRED"` et le grand livre `HOLD_EXPIRED`. L'opération reste fermée (`FAILED`) et ne peut plus être envoyée.
 
 ---
 

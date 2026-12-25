@@ -37,6 +37,7 @@ ESCALATED is absorbing:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from ..runtime_clock import utc_isoformat
@@ -101,6 +102,7 @@ class HoldManager:
         idempotency_key: str,
         tau_k_seconds: float = 0.0,
         tau_k_source: str = "",
+        causes: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Transition an operation from CREATED to HOLD.
 
@@ -109,6 +111,9 @@ class HoldManager:
         No generic τ_K default is imposed. Scenario callers may explicitly
         pass 3600 seconds (1 hour) for a meaningful demonstration horizon.
         Production callers should pass an organization-owned SLA explicitly.
+
+        ``causes`` (why the operation waits, see composition.hold_detail) is
+        kept in the same registry write as the transition.
 
         Returns a dict with:
             - entered: bool (whether the transition succeeded)
@@ -137,6 +142,7 @@ class HoldManager:
             hold_start=self._now(),
             tau_k_seconds=tau_k_seconds,
             tau_k_source=tau_k_source,
+            causes=json.loads(json.dumps(list(causes or ()))),
         )
         success, _prev = self._registry.transition_to(
             idempotency_key, OperationState.HOLD, hold_record=hold_record,
@@ -375,6 +381,7 @@ class HoldManager:
         return {
             "expired": success,
             "operation_state": current.state.value if current else None,
+            "hold_outcome": "EXPIRED" if success else None,
             "execution_record": "CONFIRMED_NONEXECUTION" if success else None,
             "reason": "τ_K exhausted — FAIL-CLOSED rejection (not a resolution)." if success
                       else "Transition HOLD → FAILED failed.",
