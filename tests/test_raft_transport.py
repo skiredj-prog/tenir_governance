@@ -174,7 +174,13 @@ def test_bytes_that_are_not_tls_are_refused(target, refusal):
     for data in (b"GET / HTTP/1.1\r\n\r\n", pickle.dumps(["status"]), b"\x00\x00\x00\x02{}"):
         with socket.create_connection((host, int(port)), timeout=8) as connection:
             connection.sendall(data)
-            connection.shutdown(socket.SHUT_WR)
+            try:
+                connection.shutdown(socket.SHUT_WR)
+            except OSError:
+                # The member rejects non-TLS bytes as it reads them and closes
+                # the connection; our half-close then races with its reset and
+                # may raise ENOTCONN. The refusal below is what this test checks.
+                pass
             refusal("tls")
 
 
