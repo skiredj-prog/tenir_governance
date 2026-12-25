@@ -289,7 +289,8 @@
             },
             "role": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "\\S"
             },
             "max_validity_hours": {
               "type": "integer",
@@ -312,11 +313,13 @@
             },
             "why": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "\\S"
             },
             "ask": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "\\S"
             }
           }
         }
@@ -500,7 +503,8 @@
         "effective_at",
         "review_at",
         "expires_at",
-        "refusal_cost"
+        "refusal_cost",
+        "renews"
       ],
       "properties": {
         "act_format": {
@@ -521,7 +525,8 @@
           "properties": {
             "name": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "\\S"
             },
             "role": {
               "const": "D-01a"
@@ -732,7 +737,8 @@
             "unit",
             "held_wrongly",
             "how_to_satisfy",
-            "against"
+            "against",
+            "yes_expected"
           ],
           "properties": {
             "source": {
@@ -746,7 +752,8 @@
               "properties": {
                 "ref": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "pattern": "\\S"
                 },
                 "sha256": {
                   "type": "string",
@@ -775,7 +782,8 @@
             },
             "unit": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "\\S"
             },
             "held_wrongly": {
               "description": "Part des opérations retenues qui étaient dues. Si elle n'est pas connue, dire pourquoi.",
@@ -803,7 +811,8 @@
                     },
                     "basis": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "pattern": "\\S"
                     }
                   }
                 },
@@ -820,7 +829,8 @@
                     },
                     "why": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "pattern": "\\S"
                     }
                   }
                 }
@@ -839,27 +849,67 @@
               "properties": {
                 "text": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "pattern": "\\S"
                 },
                 "who": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "pattern": "\\S"
                 },
                 "possible_today": {
                   "const": true
                 },
                 "evidence": {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "pattern": "\\S"
                 }
               }
             },
             "against": {
               "type": "string",
               "minLength": 1,
-              "description": "La meilleure raison de ne pas bloquer."
+              "description": "La meilleure raison de ne pas bloquer.",
+              "pattern": "\\S"
+            },
+            "yes_expected": {
+              "description": "Le nombre de oui humains à prévoir sur la durée de l'acte ; 0 quand la règle n'en admet pas.",
+              "type": "integer",
+              "minimum": 0
             }
           }
+        },
+        "renews": {
+          "description": "L'acte que celui-ci renouvelle, avec le run dont venait son coût (PA-10, 5) ; null pour un premier acte. La porte ne peut pas savoir qu'un acte dit premier en renouvelle un autre : l'autorité d'admission en répond.",
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "act_id",
+                "act_sha256",
+                "cost_source_sha256"
+              ],
+              "properties": {
+                "act_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "act_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "cost_source_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          ]
         }
       }
     }

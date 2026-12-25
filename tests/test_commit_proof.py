@@ -329,3 +329,20 @@ def test_the_refusal_comes_before_any_authorization_is_consumed(monkeypatch):
     send(gov, "k1")
     monkeypatch.setattr(gov, "_run_control_gate", lambda *_: pytest.fail("too late"))
     assert send(gov, "k2")["other_attempt"] == "k1"
+
+
+def test_a_yes_used_up_by_a_lost_race_is_asked_for_again(tmp_path, monkeypatch):
+    """Another worker sends the same operation while the verifier consumes the yes."""
+    from test_gate_guardrails import BAD, asks, held, yes
+    d, request = held(tmp_path)
+    d.answer("k", yes(request, d.clock.now))
+    assert d.admit("k2", BAD)["operation_state"] == "reserved"
+    engage = d.verifier.engage
+
+    def slow(receipt, at):
+        assert d.gov.registry.transition_to("k2", OperationState.DISPATCHING)[0]
+        return engage(receipt, at)
+    monkeypatch.setattr(d.verifier, "engage", slow)
+    refused = d.send("k", BAD)
+    assert (refused["dispatched"], refused["other_attempt"], d.provider.executed) == (False, "k2", [])
+    assert "used up APP-1" in refused["reason"] and asks(refused, request)

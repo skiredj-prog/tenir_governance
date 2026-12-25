@@ -9,6 +9,8 @@ import subprocess
 import sys
 from importlib.resources import files
 
+from datetime import timedelta
+
 import pytest
 
 from tenir_governance import (
@@ -17,6 +19,7 @@ from tenir_governance import (
 )
 from tenir_governance.composition.hold_detail import causes_of
 from tenir_governance.composition.policy import CompositionPolicy
+from tenir_governance.controls.gate import GateReport
 from tenir_kernel.connectors.python import GovernanceBlockedError, PythonConnector
 from tenir_kernel.geometry import GEOMETRY_ID, Facet, GeometryPolicy
 from tenir_kernel.kernel import KernelPolicy, TenirKernel
@@ -387,3 +390,20 @@ def test_a_pass_or_a_veto_has_the_same_keys_as_before():
     keys = {"schema_version", "engine_spec_version", "policy_version", "operating_mode", "s_score", "decision",
             "execution_disposition", "execution_allowed", "rationale", "constraint_geometry"}
     assert set(TenirKernel().adjudicate_runtime_object(copy.deepcopy(sample()), mode="ENFORCE")) == keys
+
+
+def test_a_hold_that_only_a_no_keeps_says_so(tmp_path):
+    from test_gate_guardrails import BAD, DAY0, held_at_admission, no
+    d, request = held_at_admission(tmp_path)
+    d.answer("k", no(request, d.clock.now))
+    d.clock.now = DAY0 + timedelta(days=91)  # the act has ended: the control only observes
+    (cause,) = d.again("k", BAD)["hold"]["causes"]
+    assert (cause["code"], cause["source"]) == ("CONTROL_GATE", "ENF_TEST_T")
+    assert cause["detail"] == "The control holds nothing now, but a person said no."
+
+
+def test_a_yes_that_lapsed_is_not_reported_as_a_no():
+    report = GateReport("PRE_ADMISSION", "k", [])
+    report.refusals.append(("C-1", "its yes no longer holds"))
+    cause = causes_of(None, None, policy=CompositionPolicy(), gate_report=report)[-1]
+    assert cause["source"] == "C-1" and "yes no longer holds" in cause["detail"] and "said no" not in str(cause)

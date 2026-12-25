@@ -292,3 +292,18 @@ def test_a_signed_body_still_has_to_make_sense():
     assert verify_receipt(BOTH.sign({**body, "receipt_type": "GRANT"}), KEYS).refusal == "MALFORMED"
     with pytest.raises(ReceiptError):
         BOTH.sign({**body, "amount": 1.5})
+
+
+def test_a_missing_receipt_uses_up_no_yes_and_a_receipt_replaces_no_yes(tmp_path):
+    from test_gate_guardrails import BAD, held, no, yes
+    d, request = held(tmp_path)
+    d.gov.receipt_signer = BOTH
+    d.answer("k", yes(request, d.clock.now))
+    assert d.send("k", BAD)["receipt_refusal"] == "RECEIPT_MISSING" and d.verifier.engaged == []
+    assert d.gov.issue_receipt("k")["issued"]
+    d.answer("k", no(request, d.clock.now))
+    refused = d.send("k", BAD)
+    assert refused["dispatched"] is False and d.provider.executed == [] and d.verifier.engaged == []
+    now = refused["approval_requests"][0]
+    d.answer("k", yes(now, d.clock.now, approval_id="APP-2", nonce="n-2"))
+    assert d.send("k", BAD)["dispatched"] is True and d.provider.executed == ["k"]

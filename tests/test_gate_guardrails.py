@@ -2,11 +2,15 @@
 
 An act of ENFORCE ends (PA-10), a mandated person can say yes or no to one operation it holds (PA-12), and the
 act carries the cost of refusing, which never enters a verdict (PA-13). A1 to C6 and E1 to E12 name the predictions
-written before this code. The verifier here is a stand-in that knows one signature; the approval contract D-05 of
+written before this code; R1 to R14 those written before the corrections that an outside review of the first version
+called for. The verifier here is a stand-in that knows one signature; the approval contract D-05 of
 REG-ARCH is exercised outside this repository. Nobody named here is a real person.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -18,7 +22,8 @@ from tenir_governance import (
     ScoringKernelAdapter, TransitionMembrane,
 )
 from tenir_governance.controls import ApprovalVerdict, ControlGate, GateContract, refusal_report
-from tenir_governance.controls.gate import LONGEST_ACT_DAYS, ContractError, act_sha256, contract_schema
+from tenir_governance.controls.approval import canonical
+from tenir_governance.controls.gate import LONGEST_ACT_DAYS, ContractError, act_sha256, build_view, contract_schema
 from tenir_kernel.kernel import TenirKernel
 
 from test_control_gate import CONDITION, MEASURES, Provider, write_gate
@@ -32,8 +37,10 @@ COST = {
     "source": RUN, "synthetic": True, "operations_seen": 10, "operations_held": 3, "amount_seen": 1000.0,
     "amount_held": 300.0, "unit": "EUR", "held_wrongly": {"known": True, "operations": 1, "amount": 100.0, "basis": "test"},
     "how_to_satisfy": {"text": "corriger l'opération", "who": "l'agent", "possible_today": True, "evidence": "test"},
-    "against": "la règle retient aussi des opérations dues",
+    "against": "la règle retient aussi des opérations dues", "yes_expected": 1,
 }
+
+RENEWED = {"act_id": "ACT-ENF-ANCIEN", "act_sha256": "3" * 64, "cost_source_sha256": "4" * 64}   # a run of its own
 
 
 def iso(days=0.0):
@@ -42,7 +49,7 @@ def iso(days=0.0):
 
 def dated(act, **over):
     act.update(act_format="reg-arch/acte-enforce/0.2-projet", decided_at=iso(-1), effective_at=iso(0), review_at=iso(60),
-               expires_at=iso(90), refusal_cost={**COST})
+               expires_at=iso(90), refusal_cost={**COST}, renews=None)
     act["policy"]["max_duration_days"] = 90
     act["control"]["contract_version"] = "0.5-projet"
     act.update(over)
@@ -90,9 +97,10 @@ class StandInVerifier:
     """Knows one signature and what was revoked. Consumes at engage, once."""
 
     def __init__(self):
-        self.revoked, self.issued, self.engaged = set(), set(), []
+        self.revoked, self.issued, self.engaged, self.asked = set(), set(), [], []
 
     def authorize(self, record, request, at):
+        self.asked.append(record["approval_id"])
         if record["authentication"]["signature"] != "signed by the approver":
             return ApprovalVerdict(False, "APPROVAL_NOT_AUTHENTICATED")
         if record["decision"] == "REFUSED":
@@ -102,14 +110,19 @@ class StandInVerifier:
         self.issued.add(record["approval_id"])
         return ApprovalVerdict(True, mandate="MAND-TEST v1", valid_until=record["expires_at"], method="stand-in")
 
-    def engage(self, receipt, at):
+    def still_holds(self, receipt, at):
         approval_id = receipt["approval_id"]
         if approval_id in self.revoked:
             return ApprovalVerdict(False, "APPROVAL_INVALIDATED_BEFORE_ENGAGEMENT")
         if approval_id not in self.issued or approval_id in self.engaged:
             return ApprovalVerdict(False, "APPROVAL_ALREADY_CONSUMED")
-        self.engaged.append(approval_id)
         return ApprovalVerdict(True, mandate="MAND-TEST v1", valid_until=at, method="stand-in")
+
+    def engage(self, receipt, at):
+        verdict = self.still_holds(receipt, at)
+        if verdict.accepted:
+            self.engaged.append(receipt["approval_id"])
+        return verdict
 
 
 class Deployment:
@@ -169,7 +182,7 @@ def no(request, at, **over):
 
 def asks(refused, *requests):
     """The refusal asks again for these requests, and for nothing else."""
-    return [r["hold_ref"] for r in refused["approval_requests"]] == [r["hold_ref"] for r in requests]
+    return [r["hold"] for r in refused["approval_requests"]] == [r["hold"] for r in requests]
 
 
 def held(tmp_path, verifier="stand-in", **kw):
@@ -213,6 +226,12 @@ def held_at_admission(tmp_path, store=None):
     (lambda a: a.update(refusal_cost={**COST, "how_to_satisfy": {**COST["how_to_satisfy"], "possible_today": False}}), "CONTRACT_SCHEMA"),  # C3
     (lambda a: a.update(refusal_cost={k: v for k, v in COST.items() if k != "against"}), "CONTRACT_SCHEMA"),
     (lambda a: a.update(refusal_cost={k: v for k, v in COST.items() if k != "synthetic"}), "CONTRACT_SCHEMA"),
+    (lambda a: a.update(refusal_cost={k: v for k, v in COST.items() if k != "yes_expected"}), "CONTRACT_SCHEMA"),   # R13
+    (lambda a: a.update(refusal_cost={**COST, "yes_expected": -1}), "CONTRACT_SCHEMA"),
+    (lambda a: a.update(refusal_cost={**COST, "against": "  "}), "CONTRACT_SCHEMA"),                                # R7
+    (lambda a: a.pop("renews"), "CONTRACT_SCHEMA"),                                                                 # R12
+    (lambda a: a.update(renews={**RENEWED, "cost_source_sha256": RUN["sha256"]}), "ACT_COST"),
+    (lambda a: a.update(renews={**RENEWED, "act_id": a["act_id"]}), "ACT_COST"),
 ])
 def test_an_act_without_an_end_or_a_cost_is_refused_at_load(tmp_path, edit, code):
     with pytest.raises(ContractError) as refused:
@@ -221,7 +240,7 @@ def test_an_act_without_an_end_or_a_cost_is_refused_at_load(tmp_path, edit, code
 
 
 def test_the_same_act_with_its_dates_and_cost_loads(tmp_path):
-    contract, _act = enforce_05(tmp_path)
+    contract, _act = enforce_05(tmp_path, act_edit=lambda a: a.update(renews=RENEWED))
     assert (contract.act_effective_at, contract.act_review_at, contract.act_ends) == (iso(0), iso(60), iso(90))
 
 
@@ -255,7 +274,11 @@ def test_an_act_of_the_older_format_needs_an_end_in_the_register(tmp_path):   # 
     assert without.demoted == {"ENF_TEST_T": "act ACT-ENF-TEST-01 has no end date"}
     dated_gate = ControlGate([loaded], admission_register=register, act_ends={"ACT-ENF-TEST-01": iso(60)})
     assert dated_gate.demoted == {}
-    assert Deployment(dated_gate, days=59).admit("k", BAD)["operation_state"] == "hold"
+    out = Deployment(dated_gate, days=59).admit("k", BAD)
+    assert out["operation_state"] == "hold" and dated_gate.contracts[0].act_review_at == ""
+    d = Deployment(dated_gate, days=59)
+    d.admit("k", BAD)
+    assert "gave no review date for this act" in [e.rationale for e in d.gov.ledger.entries if e.kernel == "control"][-1]
     assert Deployment(dated_gate, days=60).admit("k", BAD)["operation_state"] == "reserved"
 
 
@@ -320,6 +343,7 @@ def test_the_end_of_an_act_changes_no_kernel_refusal(tmp_path):               # 
     None, {},                                                                  # the rule does not say whether a person may approve
     {"allowed": True, "max_validity_hours": 24}, {**YES, "max_validity_hours": 25},
     {"allowed": False, "why": "x"}, {"allowed": False, "ask": "x"},
+    {**NO_YES, "why": " "}, {**NO_YES, "ask": "\t"}, {**YES, "role": " "},     # R7: spaces tell nobody anything
 ])
 def test_a_rule_that_does_not_say_who_may_approve_is_refused_at_load(tmp_path, says):
     with pytest.raises(ContractError) as refused:
@@ -330,8 +354,10 @@ def test_a_rule_that_does_not_say_who_may_approve_is_refused_at_load(tmp_path, s
 def test_a_valid_yes_lets_the_operation_go_exactly_once(tmp_path):            # B2, B11
     d, request = held(tmp_path)
     record = yes(request, d.clock.now)
-    assert d.answer("k", record) == {"recorded": True, "refusal": "", "approval_id": "APP-1", "control_id": "ENF_TEST_T",
-                                     "counts": True, "operation_state": "reserved"}
+    told = d.answer("k", record)
+    assert told.pop("request")["hold_ref"] == request["hold_ref"]
+    assert told == {"recorded": True, "refusal": "", "approval_id": "APP-1", "control_id": "ENF_TEST_T",
+                    "counts": True, "operation_state": "reserved"}
     assert d.provider.executed == []                                           # an answer sends nothing by itself
     assert d.send("k", BAD)["operation_state"] == "confirmed" and d.provider.executed == ["k"]
     assert d.send("k", BAD)["dispatched"] is False and d.provider.executed == ["k"]
@@ -419,7 +445,9 @@ def test_the_request_says_what_the_control_found_and_a_yes_answers_that_only(tmp
     assert request["operation"] == {"action": "payment", "agent": "agent", "target": "budget", "parameters": {
         "amount": 10000, "payload_sha256": d.gov.registry.get("k").payload_hash}}
     assert request["rule_text"] == d.gov.control_gate.contracts[0].contract["source"]["rule_text"] != ""
-    assert request["held_at"] == int(d.clock.now.timestamp()) - 120 and request["max_validity_hours"] == 24
+    now = int(d.clock.now.timestamp())                                         # R8: since when it waits, since when it is blocked
+    assert (request["held_at"], request["blocked_at"]) == (now - 120, now - 60)
+    assert d.send("k", BAD)["approval_requests"][0]["blocked_at"] == now - 60 and request["max_validity_hours"] == 24
     assert request["found"]["outcome"] == "HOLD" and request["found"]["error"] == ""
     assert [line["kind"] for line in request["found"]["lines"]] == ["failing"]
     d.answer("k", yes(request, d.clock.now))
@@ -463,7 +491,7 @@ def test_another_operation_cannot_use_the_yes(tmp_path):                      # 
     record = yes(request, d.clock.now)
     assert d.answer("k2", record)["refusal"] == "APPROVAL_SCOPE_MISMATCH" and d.send("k2", other)["dispatched"] is False
     assert d.answer("nobody", record) == {"recorded": False, "refusal": "APPROVAL_SCOPE_MISMATCH", "approval_id": "APP-1",
-                                          "control_id": "", "counts": False, "operation_state": "not_found"}
+                                          "control_id": "", "counts": False, "operation_state": "not_found", "request": None}
     d.answer("k", record)
     assert d.send("k", {"invoice": "changed", "flag": "failing"})["dispatched"] is False   # same key, other content
     assert d.provider.executed == [] and d.verifier.engaged == []
@@ -490,7 +518,7 @@ def test_an_answer_that_cannot_be_kept_changes_nothing(tmp_path, monkeypatch, fa
             d.answer("k", yes(request, d.clock.now))
         monkeypatch.undo()
     else:
-        monkeypatch.setattr(d.gov.registry, "record_approval_dialogue", lambda *_a, **_k: False)
+        monkeypatch.setattr(d.gov.registry, "record_approval_dialogue", lambda *_a, **_k: "OPERATION_NOT_WAITING")
         told = d.answer("k", yes(request, d.clock.now))
         assert (told["recorded"], told["refusal"]) == (False, "OPERATION_NOT_WAITING")
     assert d.send("k", BAD)["dispatched"] is False and d.provider.executed == [] and d.verifier.engaged == []
@@ -524,28 +552,139 @@ def test_a_no_is_recorded_under_a_name_only_once_verified(tmp_path):          # 
     assert d.provider.executed == [] and d.gov.registry.get("k").state.value == "reserved"   # closing it stays a separate act
 
 
-@pytest.mark.parametrize("answers, sends", [               # who says what, signed at minute x, received at minute y
-    ([("yes", 0, 1), ("no", 2, 3)], False),
-    ([("yes", 2, 3), ("no", 0, 4)], False),                # E9: a clock that runs slow does not undo a no
-    ([("yes", 1, 1), ("no", 1, 1)], False),                # at the same second, the no counts
-    ([("no", 0, 1), ("yes", 2, 3)], True),
-    ([("no", 30, 1), ("yes", 2, 3)], True),                # nor does a clock that runs fast make it last
-    ([("no", 0, 3), ("yes", 2, 4)], False),                # signed before the no was received
-    ([("no", 1, 1), ("yes", 1, 1)], False),
+@pytest.mark.parametrize("answers, sends", [   # who says what, on which view of the request, signed and received at which minute
+    ([("yes", "first", 0, 1), ("no", "first", 2, 3)], False),
+    ([("yes", "first", 2, 3), ("no", "first", 0, 4)], False),    # E9: a clock that runs slow does not undo a no
+    ([("yes", "first", 1, 1), ("no", "first", 1, 1)], False),    # at the same second, the no counts
+    ([("yes", "first", 5, 5), ("no", "first", 2, 2)], False),    # R1: the clock went back between the two
+    ([("no", "first", 0, 1), ("yes", "now", 2, 3)], True),
+    ([("no", "first", 30, 1), ("yes", "now", 2, 3)], True),      # nor does a clock that runs fast make it last
+    ([("no", "first", 1, 3), ("yes", "now", 2, 4)], True),       # R5: the yes shows the no, whatever the signer's clock says
+    ([("no", "first", 0, 1), ("yes", "first", 2, 3)], False),    # R3: signed on a view that did not show the no
+    ([("no", "first", 0, 1), ("yes", "first", 9, 9)], False),    # R2: dated later in advance, presented after the no
+    ([("no", "first", 1, 1), ("yes", "first", 1, 1)], False),
+    ([("no", "first", 0, 1), ("yes", "now", 2, 3), ("no", "first", 0, 4)], False),    # R4: a second no, older on paper
+    ([("no", "first", 0, 1), ("no", "first", 0, 2), ("yes", "after one no", 3, 3)], False),
+    ([("no", "first", 0, 1), ("no", "first", 0, 2), ("yes", "now", 3, 3)], True),
 ])
 @pytest.mark.parametrize("stage", ["PRE_DISPATCH", "PRE_ADMISSION"])
-def test_a_no_counts_once_received_until_a_yes_signed_later(tmp_path, stage, answers, sends):   # E1, E2, E9
+def test_a_no_counts_until_a_yes_that_names_the_request_with_it(tmp_path, stage, answers, sends):   # E1, E2, E9, R1 to R5
     d, request = held(tmp_path) if stage == "PRE_DISPATCH" else held_at_admission(tmp_path)
-    start, told = d.clock.now, []
-    for says, signed, received in answers:
+    start, views, told = d.clock.now, [request], []
+    for n, (says, view, signed, received) in enumerate(answers):
         d.clock.now = start + timedelta(minutes=received)
-        told.append(d.answer("k", (yes if says == "yes" else no)(request, start + timedelta(minutes=signed))))
-    overruled = answers[0][0] == "no" and not sends
-    assert [r["refusal"] for r in told] == ["", "APPROVAL_OVERRULED_BY_REFUSAL" if overruled else ""]
-    assert [r["counts"] for r in told] == [True, not overruled]
+        seen = views[{"first": 0, "after one no": 1, "now": -1}[view]]
+        told.append(d.answer("k", (yes if says == "yes" else no)(
+            seen, start + timedelta(minutes=signed), approval_id=f"A-{n}", nonce=str(n))))
+        views.append(told[-1]["request"])
+    late = answers[-1][0] == "yes" and not sends
+    assert [r["refusal"] for r in told] == [""] * (len(told) - 1) + ["APPROVAL_OVERRULED_BY_REFUSAL" if late else ""]
+    assert [r["counts"] for r in told] == [True] * (len(told) - 1) + [not late]
     if stage == "PRE_ADMISSION":
         assert d.again("k", BAD)["hold_resolved"] is sends
     assert d.send("k", BAD)["dispatched"] is sends and d.provider.executed == (["k"] if sends else [])
+
+
+def test_the_request_shows_each_no_and_its_reference_can_be_recomputed(tmp_path):   # R3
+    d, request = held(tmp_path)
+    assert request["hold_ref"] == request["hold"] and request["earlier_answers"] == []
+    d.answer("k", no(request, d.clock.now)), d.answer("k", no(request, d.clock.now, approval_id="NON-2", motive="toujours contestée"))
+    now = d.send("k", BAD)["approval_requests"][0]
+    said_no = [a for a in now["earlier_answers"] if a["decision"] == "REFUSED"]
+    assert [a["motive"] for a in said_no] == ["le fournisseur conteste la facture", "toujours contestée"]
+    digest = hashlib.sha256(canonical([request["hold"], [a["record_sha256"] for a in said_no]])).hexdigest()[:32]
+    assert now["hold_ref"] == f"{request['hold']}/2-{digest}" and now["hold"] == request["hold"]
+
+
+def test_a_no_received_while_a_yes_is_being_verified_overrules_it(tmp_path):   # R4
+    d, request = held(tmp_path)
+    verify = d.verifier.authorize
+
+    def slow(record, asked, at):
+        if record["decision"] == "APPROVED":
+            assert d.answer("k", no(request, d.clock.now))["recorded"] is True  # another person, meanwhile
+        return verify(record, asked, at)
+
+    d.verifier.authorize = slow
+    assert d.answer("k", yes(request, d.clock.now))["refusal"] == "APPROVAL_OVERRULED_BY_REFUSAL"
+    assert d.send("k", BAD)["dispatched"] is False and d.provider.executed == []
+
+
+@pytest.mark.parametrize("stage", ["PRE_DISPATCH", "PRE_ADMISSION"])
+def test_a_yes_that_was_withdrawn_lifts_nothing_and_the_request_says_so(tmp_path, stage):   # R6
+    d, request = held(tmp_path) if stage == "PRE_DISPATCH" else held_at_admission(tmp_path)
+    d.answer("k", yes(request, d.clock.now))
+    d.verifier.revoked.add("APP-1")
+    refused = d.send("k", BAD) if stage == "PRE_DISPATCH" else d.again("k", BAD)
+    assert d.gov.registry.get("k").state.value == ("reserved" if stage == "PRE_DISPATCH" else "hold")
+    assert asks(refused, request) and d.provider.executed == [] and d.verifier.engaged == []
+    assert refused["approval_requests"][0]["last_answer_refused"] == "APPROVAL_INVALIDATED_BEFORE_ENGAGEMENT"
+    assert d.ledgered()[-1][0] == "REFUSED" and "read again when it was to lift the hold" in d.ledgered()[-1][1]
+
+
+def test_the_same_no_presented_at_once_counts_once(tmp_path):                  # R9
+    d, request = held(tmp_path)
+    verify, together, record = d.verifier.authorize, threading.Barrier(2, timeout=5), no(request, d.clock.now)
+    d.verifier.authorize = lambda *question: (together.wait(), verify(*question))[1]
+    write = d.gov.ledger.append
+    d.gov.ledger.append = lambda **entry: (time.sleep(0.05), write(**entry))[1]   # time enough for the two to overlap
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        told = list(pool.map(lambda _n: d.answer("k", record), range(2)))
+    assert [t["recorded"] for t in told] == [True, True] and [x for x, _t in d.ledgered()] == ["DECLINED"]
+    assert refusal_report(d.gov)["ENF_TEST_T"]["no_given"] == 1
+
+
+@pytest.mark.parametrize("says, decision", [(yes, "AUTHORIZED"), (no, "DECLINED")])
+@pytest.mark.parametrize("then", ["the answer is presented again", "the operation is"])
+def test_an_answer_the_ledger_missed_is_written_at_the_next_reading(tmp_path, monkeypatch, says, decision, then):   # R10
+    d, request = held(tmp_path)
+    write = d.gov.ledger.append
+
+    def full(**entry):
+        if entry["kernel"] == "approval":
+            raise OSError("no space left")
+        return write(**entry)
+
+    monkeypatch.setattr(d.gov.ledger, "append", full)
+    record = says(request, d.clock.now)
+    with pytest.raises(OSError):
+        d.answer("k", record)
+    try:
+        d.send("k", BAD)                                                       # nothing leaves while the trace is missing
+    except OSError:
+        pass
+    assert d.ledgered() == [] and d.provider.executed == [] and d.verifier.engaged == []
+    monkeypatch.undo()
+    if then == "the answer is presented again":
+        assert d.answer("k", record)["counts"] is True
+    d.send("k", BAD)
+    assert [x for x, _t in d.ledgered()][0] == decision and [x for x, _t in d.ledgered()].count(decision) == 1
+    assert d.provider.executed == (["k"] if says is yes else [])
+
+
+def test_what_persons_answer_is_not_shown_to_a_control(tmp_path):              # R11
+    d, request = held(tmp_path)
+    said = [no(request, d.clock.now, motive="motif-gardé"),
+            yes(request, d.clock.now, motive="motif-refusé", authentication={"trust_root": "test", "signature": "forged"})]
+    for record in said:
+        d.answer("k", record)
+    seen = json.dumps(build_view(d.gov, {"idempotency_key": "k", "action_type": "payment", "agent_id": "agent", "amount": 100.0,
+                                         "target": "budget", "payload_hash": "0" * 64}, "PRE_DISPATCH"), ensure_ascii=False)
+    kept = json.dumps([t for _d, t in d.ledgered()], ensure_ascii=False)
+    for text in ("motif-gardé", "motif-refusé", "personne-de-test"):
+        assert text in kept and text not in seen
+
+
+def test_a_send_refused_after_the_yes_was_consumed_says_what_to_give_again(tmp_path, monkeypatch):   # R14
+    d, request = held(tmp_path)
+    d.answer("k", yes(request, d.clock.now))
+    monkeypatch.setattr(d.gov.registry, "transition_to", lambda *_a, **_k: (False, None))
+    refused = d.send("k", BAD)
+    assert refused["dispatched"] is False and d.provider.executed == [] and d.verifier.engaged == ["APP-1"]
+    assert "used up APP-1 to ENF_TEST_T: to be given again" in refused["reason"] and asks(refused, request)
+    monkeypatch.undo()
+    assert d.answer("k", yes(request, d.clock.now, approval_id="APP-2", nonce="n-2"))["counts"] is True
+    assert d.send("k", BAD)["operation_state"] == "confirmed"
 
 
 @pytest.mark.parametrize("stage", ["PRE_DISPATCH", "PRE_ADMISSION"])
@@ -563,7 +702,7 @@ def test_a_no_stops_what_an_earlier_yes_had_let_through(tmp_path, stage):      #
     assert [(a["decision"], a["approver"]) for a in earlier] == [("APPROVED", "personne-de-test"), ("REFUSED", "personne-de-test")]
     assert earlier[1]["motive"] == "le fournisseur conteste la facture"
     d.clock.later(minutes=5)
-    d.answer("k", yes(request, d.clock.now, approval_id="APP-2", nonce="n-2"))
+    d.answer("k", yes(refused["approval_requests"][0], d.clock.now, approval_id="APP-2", nonce="n-2"))
     assert d.send("k", BAD)["operation_state"] == "confirmed" and d.verifier.engaged == ["APP-2"]
 
 
@@ -576,7 +715,7 @@ def test_a_no_stands_when_the_control_stops_objecting(tmp_path, stage):        #
     assert refused["control_gate"][0]["mode"] == "SHADOW" and asks(refused, request)
     assert "a person said no" in refused["reason" if stage == "PRE_DISPATCH" else "composed_rationale"]
     assert d.gov.registry.get("k").state.value == ("reserved" if stage == "PRE_DISPATCH" else "hold")
-    d.answer("k", yes(request, d.clock.now))
+    d.answer("k", yes(refused["approval_requests"][0], d.clock.now))
     if stage == "PRE_ADMISSION":
         assert d.again("k", BAD)["hold_resolved"] is True
     assert d.send("k", BAD)["operation_state"] == "confirmed" and d.verifier.engaged == ["APP-1"]
@@ -585,7 +724,8 @@ def test_a_no_stands_when_the_control_stops_objecting(tmp_path, stage):        #
 def test_a_no_survives_a_restart_and_the_loss_of_the_gate(tmp_path):           # E2
     store = str(tmp_path / "registry.json")
     d, request = held_at_admission(tmp_path, store=store)
-    d.answer("k", yes(request, d.clock.now)), d.again("k", BAD)
+    d.answer("k", yes(request, d.clock.now))
+    assert d.again("k", BAD)["hold_resolved"] is True
     d.clock.later(minutes=1)
     d.answer("k", no(request, d.clock.now))
     for gate in (d.gov.control_gate, None):
@@ -601,9 +741,9 @@ def test_a_yes_signed_before_a_no_never_comes_back(tmp_path):                  #
     old = yes(request, d.clock.now)
     d.answer("k", old)
     d.clock.later(minutes=1)
-    d.answer("k", no(request, d.clock.now))
+    now = d.answer("k", no(request, d.clock.now))["request"]
     d.clock.later(minutes=1)
-    assert d.answer("k", yes(request, d.clock.now, approval_id="APP-2", nonce="n-2"))["counts"] is True
+    assert d.answer("k", yes(now, d.clock.now, approval_id="APP-2", nonce="n-2"))["counts"] is True
     assert d.answer("k", old)["refusal"] == "APPROVAL_OVERRULED_BY_REFUSAL"
     assert d.send("k", BAD)["operation_state"] == "confirmed" and d.verifier.engaged == ["APP-2"]
 
@@ -611,9 +751,9 @@ def test_a_yes_signed_before_a_no_never_comes_back(tmp_path):                  #
 @pytest.mark.parametrize("why", ["the yes expired", "the rule was replaced"])
 def test_a_no_stands_again_when_the_yes_that_lifted_it_lapses(tmp_path, monkeypatch, why):   # E2: at admission too, not only at the send
     d, request = held_at_admission(tmp_path)
-    d.answer("k", no(request, d.clock.now))
+    now = d.answer("k", no(request, d.clock.now))["request"]
     d.clock.later(minutes=1)
-    d.answer("k", yes(request, d.clock.now))
+    d.answer("k", yes(now, d.clock.now))
     if why == "the yes expired":
         d.clock.later(hours=24)
     else:
@@ -636,10 +776,14 @@ def test_a_no_at_admission_holds_even_when_the_gate_is_gone(tmp_path):         #
 
 def test_an_answer_kept_twice_is_ledgered_once(tmp_path):                      # E4
     d, request = held(tmp_path)
-    for record in (no(request, d.clock.now), yes(request, d.clock.now + timedelta(seconds=45))):
+    for says in (no, yes):
         d.clock.later(seconds=30)
-        assert d.answer("k", record) == d.answer("k", record)
+        record = says(request, d.clock.now)
+        told = d.answer("k", record)
+        assert told["counts"] is True and d.answer("k", record) == told
+        request = told["request"]
     assert [x for x, _t in d.ledgered()] == ["DECLINED", "AUTHORIZED"]
+    assert d.verifier.asked == ["NON-1", "APP-1"]                              # D-05 refuses a nonce it has already seen
     assert refusal_report(d.gov)["ENF_TEST_T"]["no_given"] == 1
 
 
@@ -707,6 +851,22 @@ def test_a_yes_withdrawn_at_the_last_moment_costs_one_more_round(tmp_path):    #
     for n, request in enumerate(refused["approval_requests"]):
         assert d.answer("k", yes(request, d.clock.now, approval_id=f"NEW-{n}", nonce=f"new-{n}"))["counts"] is True
     assert d.send("k", BAD)["operation_state"] == "confirmed" and d.provider.executed == ["k"]
+
+
+def test_a_dispatch_gate_uses_up_no_yes_when_one_given_at_admission_was_withdrawn(tmp_path):   # R6
+    d = Deployment(gate_of(enforce_05(tmp_path, name="a", stage="PRE_ADMISSION"), enforce_05(tmp_path, name="b")))
+    first = d.admit("k", BAD)["approval_requests"][0]
+    d.clock.later(minutes=1)
+    d.answer("k", yes(first, d.clock.now))
+    assert d.again("k", BAD)["hold_resolved"] is True
+    d.clock.later(minutes=1)
+    second = d.send("k", BAD)["approval_requests"][0]
+    d.clock.later(minutes=1)
+    d.answer("k", yes(second, d.clock.now, approval_id="APP-2", nonce="n-2"))
+    d.verifier.revoked.add("APP-1")
+    refused = d.send("k", BAD)
+    assert "ENF_TEST_A (its yes no longer holds)" in refused["reason"] and "said no" not in refused["reason"]
+    assert asks(refused, first) and d.provider.executed == [] and d.verifier.engaged == []
 
 
 def test_a_rule_that_admits_no_yes_says_why_and_whom_to_ask(tmp_path):         # B8
@@ -814,7 +974,7 @@ def test_a_no_outlives_its_rule_and_says_what_it_takes(tmp_path):              #
     replace_the_act(d, tmp_path)
     refused = d.send("k", BAD)
     new, old = refused["approval_requests"]
-    assert old["hold_ref"] == request["hold_ref"] and old["allowed"] is False and "new one" in old["ask"]
+    assert old["hold"] == request["hold"] and old["allowed"] is False and "new one" in old["ask"]
     assert new["allowed"] is True and new["earlier_answers"] == []
     d.clock.later(minutes=1)
     assert d.answer("k", yes(new, d.clock.now))["counts"] is True              # it answers the new rule, not the no
@@ -824,7 +984,8 @@ def test_a_no_outlives_its_rule_and_says_what_it_takes(tmp_path):              #
 def test_the_approval_survives_a_restart_and_is_still_read_again(tmp_path):
     store = str(tmp_path / "registry.json")
     d, request = held_at_admission(tmp_path, store=store)
-    d.answer("k", yes(request, d.clock.now)), d.again("k", BAD)
+    d.answer("k", yes(request, d.clock.now))
+    assert d.again("k", BAD)["hold_resolved"] is True
     # New process: the operation comes back from the durable registry, the verifier starts empty; the in-memory
     # budget would be lost too, so its reservation is taken again here (known limit of the in-memory budget).
     again = Deployment(d.gov.control_gate, store=store)
@@ -898,7 +1059,11 @@ def test_the_register_counts_what_the_refusals_cost(tmp_path):                 #
     d.answer("approved", yes(requests["approved"], d.clock.now)), d.send("approved", payload("approved"))
     d.answer("refused", no(requests["refused"], d.clock.now)), d.send("refused", payload("refused"))
     d.gov.fail("closed")
-    assert refusal_report(d.gov) == {"ENF_TEST_T": {
+    report = refusal_report(d.gov)
+    for line in report["ENF_TEST_T"]["waiting"]:
+        line["since"] = line["since"].replace("+00:00", "Z")
+    assert report == {"ENF_TEST_T": {
         "operations_held": 4, "amount_held": 400.0, "left_after_a_yes": 1, "left_otherwise": 0, "closed_without_effect": 1,
         "still_waiting": 2, "amount_still_waiting": 200.0, "longest_wait_seconds": 7200, "no_given": 1,
-        "records_not_accepted": 0}}
+        "records_not_accepted": 0, "announced": COST, "waiting": [
+            {"idempotency_key": key, "since": iso(1), "amount": 100.0} for key in ("refused", "waiting")]}}

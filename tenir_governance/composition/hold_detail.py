@@ -180,12 +180,12 @@ def causes_of(
                     ["an operation that satisfies the rule, or the signed yes of a person the act of the rule admits"],
                     _AGAIN + "the control objects to nothing, or a yes that still holds answers it.",
                     "the person named in approval_requests, when the act of the rule allows one"))
-        for control_id in gate_report.refusals:
+        for control_id, why in gate_report.refusals:
             causes.append(cause(
-                CONTROL_GATE, control_id, "A person said no; the no stands.",
-                ["a later signed yes to the same request"],
-                "A mandated person signs a later yes, and " + _AGAIN + "that yes still holds.",
-                "a person who holds the mandate"))
+                CONTROL_GATE, control_id, f"The control holds nothing now, but {why}.",
+                ["a signed yes to the request as approval_requests shows it, with every no it has received"],
+                "A mandated person signs that yes, and " + _AGAIN + "it still holds.",
+                "the person named in approval_requests, when the act of the rule allows one"))
     if other_attempt is not None:
         causes.append(attempt_cause(other_attempt))
     return causes
