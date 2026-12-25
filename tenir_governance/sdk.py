@@ -436,6 +436,7 @@ class DualKernelCompositionClient:
         require_persistence: bool = False,
         enable_assessor: bool = False,
         attestation_verifier=None,
+        receipt_signer=None,
     ) -> None:
         """Initialize the dual-kernel composition client.
 
@@ -461,6 +462,9 @@ class DualKernelCompositionClient:
                 ``NonExecutionAttestation`` a caller passes to ``fail()``
                 after dispatch (5.7.6). Without one, only the runtime's own
                 provider observation can close a dispatched attempt as FAILED.
+            receipt_signer: Optional ``tenir_governance.receipts.ReceiptSigner``.
+                Every decision then carries a signed ``decision_receipt``, and
+                an admission without a valid one is not dispatched.
         """
         from .composition.governor import DualKernelGovernor, ScoringKernelAdapter
         from .composition.lattice import HashChainedLedger
@@ -524,6 +528,7 @@ class DualKernelCompositionClient:
             registry=self._registry,
             assessor=assessor,
             attestation_verifier=attestation_verifier,
+            receipt_signer=receipt_signer,
         )
 
     @property

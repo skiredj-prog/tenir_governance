@@ -45,6 +45,19 @@ FM-20 stays **Open**. The Raft backend still refuses production, staging, the mu
 
 **Limits.** Exactly-once still depends on the provider: an effect outside this registry, or an identity the caller words differently, is not seen. The expiry is checked when the dispatch is claimed, not when the provider acts. The search for another attempt reads every record of the registry. A provider that returns a reference must accept `reconcile(idempotency_key, provider_reference)`, as the protocol states. Written with AI assistance, not reviewed independently.
 
+### Signed decision receipts — one per disposition, checked without the runtime
+
+**Added.**
+
+- **`DualKernelGovernor(receipt_signer=ReceiptSigner({...}))`**, also on `DualKernelCompositionClient` (`tenir_governance/receipts.py`, extra `receipts`): every `PASS`, `FLAG`, `HOLD` and `HARD_VETO` returns a `decision_receipt` with the fields of RFC-4 §3.3 (`GRANT`, `CONDITIONAL`, `SUSPENSION`, `REFUSAL`), bound to the operation, its amount, the digest of its payload and the policy. Duplicate keys, expired holds and mandates withdrawn at dispatch get one too. Receipts are kept with the operation, each naming the previous one by digest.
+- **Two signatures.** Ed25519 always, and ML-DSA-65 (FIPS 204) when the deployment gives such a key. The signed body names both signers: a receipt from which one signature was removed is refused. `verify_receipt(..., require=("ed25519", "ml-dsa-65"))` insists on both.
+- **Independent check**: `python -m tenir_governance.receipts receipt.json keys.json` needs the receipt and the public keys (`ReceiptSigner.public_keys()`), not the runtime.
+- **With a signer, an admission dispatches only under its own valid receipt.** A signature that fails, a record without a receipt, or a record whose amount, payload or terms differ from the receipt refuses the dispatch; nothing is claimed. `issue_receipt(key)` makes a missing receipt and never replaces one.
+
+Without a signer nothing changes: no receipt, as in 5.7.7. The runtime generates no key and stores none.
+
+**Limits.** A receipt proves who issued a decision, not that the measures were true or that the effect took place; the effect's evidence is not signed. The time is the runtime's clock. The class is `R0`: the receipt does not carry the measures, so nobody can recompute the decision from it. A refused dispatch that leaves the operation reserved, a malformed request, and an escalated operation closed by a person or by its deadline get no receipt. Revoking and rotating receipt keys is left to the deployment. An admission signed under a key that the signer no longer holds is not dispatched: settle what is reserved before changing the key. A receipt with both signatures takes about 6 KB in the registry, which rewrites its file at each transition. The ML-DSA implementation is the one of the `cryptography` package. Written with AI assistance, not reviewed independently.
+
 ### Control gate — every ENFORCE act ends, a mandated person can approve or refuse one held operation, an act states what refusing costs
 
 The control gate (`DualKernelGovernor(control_gate=…)`, `tenir_governance/controls/`) exists on the 5.8 development line only. Gate contract `0.5-projet` adds the three guard-rails of the REG-ARCH admission policy v0.4-projet (articles PA-10, PA-12 and PA-13), which the owner adopted for the pilot on 2026-12-24. The schemas of contracts `0.2-projet` to `0.4-projet` are unchanged.

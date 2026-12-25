@@ -38,7 +38,7 @@ over TENIR doctrine.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -66,6 +66,7 @@ from ..operations.hold import HoldManager, missing_exit_fields
 from ..operations.payload_binding import canonical_payload_hash
 from .hold_detail import attempt_cause, causes_of, hold_view, quarantine_cause, reconciliation_cause
 from .errors import InvalidArgumentError
+from ..receipts import RECEIPT_FORMAT, RECEIPT_TYPES, ReceiptSigner, receipt_sha256, verify_receipt
 from ..assessment.assessor import PostExecutionAssessor, AssessmentReport
 from ..runtime_clock import utc_isoformat
 from ..controls.gate import ControlGate, GateReport, PRE_ADMISSION, PRE_DISPATCH
@@ -609,6 +610,7 @@ class DualKernelGovernor:
         clock: Any = None,
         control_gate: ControlGate | None = None,
         approval_verifier: Any = None,
+        receipt_signer: ReceiptSigner | None = None,
     ):
         # scoring_kernel is a ScoringKernelAdapter wrapping TenirKernel,
         # or any object with a compatible adjudicate() interface.
@@ -655,6 +657,12 @@ class DualKernelGovernor:
         if approval_verifier is not None and not isinstance(approval_verifier, ApprovalVerifier):
             raise TypeError("approval_verifier must provide authorize(record, request, at) and engage(receipt, at)")
         self.approval_verifier = approval_verifier
+        # Signs a receipt for every disposition (receipts.py, RFC-4 §3). None:
+        # no receipt, as in 5.7.7; the runtime invents no key. With a signer, an
+        # admission without a valid receipt is not dispatched (fail-closed).
+        if receipt_signer is not None and not isinstance(receipt_signer, ReceiptSigner):
+            raise TypeError("receipt_signer must be a tenir_governance.receipts.ReceiptSigner")
+        self.receipt_signer = receipt_signer
         self.policy = policy or CompositionPolicy()
         self.policy.validate()
         # Verifies caller-supplied proofs of non-execution against the keys the
@@ -823,7 +831,7 @@ class DualKernelGovernor:
         )
         if not self.registry.register(record):
             existing = self.registry.get(idem_key)
-            return {
+            return self._with_receipt({
                 "passage_id": passage.passage_id,
                 "idempotency_key": idem_key,
                 "composed_decision": Decision.HARD_VETO.value,
@@ -836,7 +844,7 @@ class DualKernelGovernor:
                 "operation_state": existing.state.value,
                 "ledger_entries": self.ledger.entry_count,
                 "ledger_valid": self.ledger.verify_new_entries(),
-            }
+            }, idem_key, stage="ADJUDICATION", reason_codes=["DUPLICATE_KEY"], refused_request=record)
 
         # 1. Scoring kernel — fail-closed
         scoring_result = None
@@ -1180,7 +1188,10 @@ class DualKernelGovernor:
             if gate_report.restricts and waiting is not None and waiting.state == OperationState.HOLD:
                 self._read_answers(gate_report, idem_key)
                 response["approval_requests"] = gate_report.requests
-        return response
+        return self._with_receipt(
+            response, idem_key, stage="ADJUDICATION",
+            reason_codes=self._reason_codes(composed_decision, scoring_result, membrane_result, response),
+        )
 
     def _refuse_out_of_domain(self, named: dict[str, Any], *, passage, idem_key: str) -> None:
         """Refuse a measure that is not a number, or outside the scoring kernel's declared domain (P8).
@@ -1326,6 +1337,143 @@ class DualKernelGovernor:
         "conditional authorization cannot be stated (RFC-0 §4, decision 3); held, "
         "not admitted. Declare CompositionPolicy.flag_conditions or re-adjudicate."
     )
+
+    # -- Signed decision receipts (RFC-4 §3) --------------------------------
+    @staticmethod
+    def _reason_codes(decision: str, scoring: dict | None, membrane: dict | None, response: Mapping) -> list[str]:
+        """Stable codes of what decided: HOLD causes, else the checks that vetoed or flagged."""
+        if decision == Decision.HOLD.value:
+            return [c["code"] for c in (response.get("hold") or {}).get("causes", ())] or ["HOLD"]
+        if decision == Decision.PASS.value:
+            return ["ALL_CHECKS_PASSED"]
+        codes = [str(c["check_id"]) for c in (membrane or {}).get("checks", ()) if c["decision"] == decision]
+        if scoring is not None and scoring["decision"] == decision:
+            codes.insert(0, f"SCORING_{decision}")
+        # No check vetoed: the reservation, the quarantine or another attempt did, as the rationale says.
+        return codes or ["REFUSED_AT_CLAIM"]
+
+    def _threshold_version(self) -> str:
+        policy = getattr(getattr(self.scoring, "_kernel", None), "policy", None)
+        versions = [getattr(policy, "version", None), getattr(getattr(policy, "geometry", None), "version", None)]
+        return "+".join(str(v) for v in versions if v) or "UNDECLARED"
+
+    def _receipt_body(self, record: OperationRecord, decision: str, reason_codes: list[str], *,
+                      stage: str, rationale: str) -> dict[str, Any]:
+        from .. import __version__
+
+        policy = json.dumps(asdict(self.policy), sort_keys=True, separators=(",", ":"), default=str)
+        hold = None
+        if decision == Decision.HOLD.value and record.hold_record is not None:
+            view = hold_view(record)
+            tau = view["tau_k_seconds"]
+            hold = {"causes": view["causes"], "held_since": view["held_since"], "deadline": view["deadline"],
+                    "tau_k_seconds": None if tau is None else str(tau), "tau_k_source": view["tau_k_source"]}
+        admitted = decision in (Decision.PASS.value, Decision.FLAG.value)
+        return {
+            "format": RECEIPT_FORMAT, "receipt_type": RECEIPT_TYPES[decision], "stage": stage,
+            "evaluation_id": str(uuid4()), "action_id": record.idempotency_key,
+            "disposition": decision, "reason_codes": list(reason_codes), "rationale": rationale,
+            "timestamp": self._now_iso(), "runtime_version": __version__,
+            "policy_version": str(self.policy.version),
+            "policy_sha256": sha256(policy.encode("utf-8")).hexdigest(),
+            "threshold_version": self._threshold_version(),
+            # The receipt carries no input measure, so nobody can recompute the
+            # decision from it: evidence only (RFC-4 §4.4).
+            "reproducibility_class": "R0",
+            "passage_id": record.passage_id, "agent_id": record.agent_id, "action_type": record.action_type,
+            "operation_id": record.operation_id, "resource_id": record.resource_id,
+            "amount": str(record.amount), "payload_sha256": record.payload_hash,
+            "flag_conditions": list(record.flag_conditions) if admitted else [],
+            "admission_expires_at": record.admission_expires_at if admitted else "",
+            "hold": hold,
+            "previous_receipt_sha256": receipt_sha256(record.receipts[-1]) if record.receipts else "",
+        }
+
+    def _with_receipt(self, response: dict[str, Any], idempotency_key: str, *, stage: str,
+                      reason_codes: list[str], refused_request: OperationRecord | None = None) -> dict[str, Any]:
+        """Add ``decision_receipt`` to a result, and keep it with the operation.
+
+        ``refused_request`` is a request refused because its key is taken: its
+        receipt describes that request and is not kept, so that it never stands
+        for the operation that owns the key. A receipt that cannot be made does
+        not change the decision; it is reported, and the admission it should
+        have covered is not dispatched.
+        """
+        if self.receipt_signer is None:
+            return response
+        try:
+            record = refused_request or self.registry.get(idempotency_key)
+            receipt = self.receipt_signer.sign(self._receipt_body(
+                record, response.get("composed_decision", Decision.HOLD.value), reason_codes, stage=stage,
+                rationale=str(response.get("composed_rationale") or response.get("reason") or ""),
+            ))
+            if refused_request is None and not self.registry.append_receipt(idempotency_key, receipt):
+                raise RuntimeError("the operation is no longer in the registry")
+        except Exception as exc:
+            self.ledger.append(
+                kernel="receipt", decision="RECEIPT_NOT_ISSUED", rationale=type(exc).__name__,
+                passage_id="", idempotency_key=idempotency_key,
+            )
+            return {**response, "decision_receipt": None, "receipt_error": f"{type(exc).__name__}: {exc}"}
+        return {**response, "decision_receipt": receipt}
+
+    def _refuse_without_receipt(self, record: OperationRecord | None) -> dict[str, Any] | None:
+        """With a signer, an admission dispatches only under its own valid receipt."""
+        if self.receipt_signer is None or record is None or record.state != OperationState.RESERVED:
+            return None
+        why = "RECEIPT_MISSING"
+        if record.receipts:
+            receipt = record.receipts[-1]
+            keys = self.receipt_signer.public_keys()
+            why = verify_receipt(receipt, keys, require=[k["alg"] for k in keys.values()]).refusal
+            if not why:
+                expected = self._receipt_body(record, record.composed_decision or Decision.PASS.value, [],
+                                              stage="", rationale="")
+                differs = [name for name in (
+                    "action_id", "disposition", "passage_id", "agent_id", "action_type", "operation_id",
+                    "resource_id", "amount", "payload_sha256", "flag_conditions", "admission_expires_at",
+                ) if receipt["body"][name] != expected[name]]
+                why = f"RECEIPT_DIFFERS ({', '.join(differs)})" if differs else ""
+        if not why:
+            return None
+        reason = (f"{why}: this admission has no valid signed receipt; nothing claimed, the operation stays "
+                  "reserved. issue_receipt() makes a missing one.")
+        self.ledger.append(
+            kernel="receipt", decision=Decision.HOLD.value, rationale=reason,
+            passage_id=record.passage_id, idempotency_key=record.idempotency_key,
+        )
+        return {"dispatched": False, "reason": reason, "receipt_refusal": why,
+                "operation_state": record.state.value}
+
+    def issue_receipt(self, idempotency_key: str) -> dict[str, Any]:
+        """Issue the receipt an operation that waits or is reserved does not have.
+
+        For an operation decided before a signer was configured, or whose
+        signature failed. An operator's act: the receipt says it was issued
+        afterwards, from the registry's record. A receipt that exists and does
+        not verify is never replaced.
+        """
+        if self.receipt_signer is None:
+            return {"issued": False, "reason": "No receipt_signer is configured."}
+        with self._settlement_lock:
+            with self.registry.settlement_lock(idempotency_key, require_persistent=False):
+                record = self.registry.get(idempotency_key)
+                if record is None or record.state not in (OperationState.HOLD, OperationState.RESERVED):
+                    return {"issued": False, "reason": "Only an operation that waits or is reserved can get one.",
+                            "operation_state": record.state.value if record else None}
+                decision = (Decision.HOLD.value if record.state == OperationState.HOLD
+                            else record.composed_decision)
+                if decision not in RECEIPT_TYPES:
+                    return {"issued": False, "reason": "The record does not say how it was admitted.",
+                            "operation_state": record.state.value}
+                if record.receipts and record.receipts[-1]["body"]["disposition"] == decision:
+                    return {"issued": False, "reason": "The operation already has a receipt for this decision.",
+                            "operation_state": record.state.value, "decision_receipt": record.receipts[-1]}
+                result = self._with_receipt({
+                    "operation_state": record.state.value, "composed_decision": decision,
+                    "reason": "Issued after the decision, from the registry's record.",
+                }, idempotency_key, stage="ISSUED_AFTERWARDS", reason_codes=["ISSUED_AFTERWARDS"])
+                return {"issued": result.get("decision_receipt") is not None, **result}
 
     @staticmethod
     def _hold_field(record: OperationRecord | None) -> dict[str, Any]:
@@ -1546,9 +1694,11 @@ class DualKernelGovernor:
             passage_id=record.passage_id, idempotency_key=idempotency_key,
             composed_decision=Decision.HARD_VETO.value,
         )
-        return {**base, "operation_state": current.state.value if current else None,
-                "composed_decision": Decision.HARD_VETO.value,
-                "execution_record": "CONFIRMED_NONEXECUTION" if success else None, "reason": reason}
+        return self._with_receipt({
+            **base, "operation_state": current.state.value if current else None,
+            "composed_decision": Decision.HARD_VETO.value,
+            "execution_record": "CONFIRMED_NONEXECUTION" if success else None, "reason": reason,
+        }, idempotency_key, stage="DISPATCH", reason_codes=["MANDATE_REVALIDATION_FAILED"])
 
     def _prospective_utilization(self, idempotency_key: str, resource, amount: float) -> float:
         """Budget utilization as it will be once this operation holds its budget.
@@ -2387,6 +2537,9 @@ class DualKernelGovernor:
             if refusal is not None:
                 return refusal
             record = self.registry.get(idempotency_key)
+            refusal = self._refuse_without_receipt(record)
+            if refusal is not None:
+                return refusal
             # 5.8 development line: control gate, PRE_DISPATCH, after the
             # acknowledgements are recorded and before any authority call or
             # claim. In ENFORCE mode a HOLD or ESCALATE refuses the dispatch:
@@ -2729,6 +2882,10 @@ class DualKernelGovernor:
                         ),
                         "operation_state": record.state.value,
                     }
+
+            refusal = self._refuse_without_receipt(record)
+            if refusal is not None:
+                return refusal
 
         # QUARANTINE_LOCK blocks dispatch, including operations reserved before
         # the lock was activated. Check before the durable dispatch transition.
@@ -4902,7 +5059,7 @@ class DualKernelGovernor:
                 )
             self.registry.record_hold_causes(idem_key, causes)
 
-        return {
+        response = {
             "passage_id": passage.passage_id,
             "idempotency_key": idem_key,
             "scoring_decision": scoring_result["decision"] if scoring_result else None,
@@ -4928,6 +5085,10 @@ class DualKernelGovernor:
                 "approval_requests": gate_report.requests}
                if gate_report is not None else {}),
         }
+        return self._with_receipt(
+            response, idem_key, stage="READJUDICATION",
+            reason_codes=self._reason_codes(composed_decision, scoring_result, membrane_result, response),
+        )
 
     def _release_hold_budget_before_terminal_transition(
         self, idempotency_key: str, record: OperationRecord,
@@ -5152,7 +5313,9 @@ class DualKernelGovernor:
                             "budget_reconciliation_required": True,
                             "reason": release_error,
                         }
-                    return self.hold_manager.expire_hold(idempotency_key)
+                    result = self.hold_manager.expire_hold(idempotency_key)
+                    return result if not result["expired"] else self._with_receipt(
+                        result, idempotency_key, stage="EXPIRY", reason_codes=[self.HOLD_EXPIRED])
         except Exception:
             current = self.registry.get(idempotency_key)
             return {
@@ -5331,7 +5494,7 @@ class DualKernelGovernor:
             idempotency_key=idempotency_key,
             composed_decision=Decision.HOLD.value,
         )
-        return {
+        return self._with_receipt({
             **base,
             "operation_state": current.state.value if current else None,
             # The last decision taken on the evidence. No rule was found
@@ -5339,7 +5502,7 @@ class DualKernelGovernor:
             "composed_decision": Decision.HOLD.value,
             "execution_record": "CONFIRMED_NONEXECUTION" if success else None,
             "reason": reason,
-        }
+        }, idempotency_key, stage="EXPIRY", reason_codes=[self.HOLD_EXPIRED])
 
     def _fail_closed_on_tau_k_locked(self, idempotency_key: str, point: str) -> dict[str, Any] | None:
         """Take the settlement lock, re-read, and fail closed if still exhausted.

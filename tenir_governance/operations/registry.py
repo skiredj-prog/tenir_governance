@@ -439,6 +439,8 @@ class OperationRecord:
     admission_expires_at: str = ""
     provider_reference: str = ""
     effect_evidence: dict | None = None
+    # Every signed decision receipt of this operation, oldest first (receipts.py).
+    receipts: list[dict] = field(default_factory=list)
 
     @property
     def stated_operation_id(self) -> tuple[str, str] | None:
@@ -1555,6 +1557,30 @@ class DurableOperationRegistry:
                     self._persist()
                 except BaseException:
                     record.provider_reference = before
+                    raise
+                return True
+            finally:
+                if flock:
+                    flock.close()
+
+    def append_receipt(self, idempotency_key: str, receipt: Mapping[str, Any]) -> bool:
+        """Keep a signed decision receipt with its operation. Receipts are never replaced."""
+        value = json.loads(json.dumps(dict(receipt)))
+        with self._lock:
+            if self._corrupted:
+                raise RuntimeError("Registry store is corrupted — refuse to keep a receipt.")
+            flock = self._lock_file()
+            try:
+                if self._store_path and os.path.exists(self._store_path):
+                    self._load()
+                record = self._records.get(idempotency_key)
+                if record is None:
+                    return False
+                record.receipts.append(value)
+                try:
+                    self._persist()
+                except BaseException:
+                    record.receipts.pop()
                     raise
                 return True
             finally:

@@ -169,6 +169,24 @@ assert suite["operation_state"] == "reserved" and "hold" not in suite
 
 `lifted_by` nomme un rôle du déploiement ; le runtime ne vérifie pas qui le tient. Un délai dépassé n'est pas un veto : le résultat porte `hold_outcome="EXPIRED"` et le grand livre `HOLD_EXPIRED`. L'opération reste fermée (`FAILED`) et ne peut plus être envoyée.
 
+### Un reçu signé par décision (ligne 5.8, extra `receipts`)
+
+Avec un `ReceiptSigner`, chaque décision rend un `decision_receipt` signé, que l'on vérifie sans accès au runtime. Une admission sans reçu valide n'est pas envoyée. La clé ML-DSA-65 est facultative. Un reçu prouve qui a décidé quoi, pas que les mesures étaient vraies ni que l'effet a eu lieu.
+
+```text
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
+from tenir_governance.receipts import ReceiptSigner, verify_receipt
+
+signataire = ReceiptSigner({"decisions-2026": Ed25519PrivateKey.generate(),       # exemple : en service, la clé
+                            "decisions-2026-pq": MLDSA65PrivateKey.generate()})   # vient de votre coffre
+gouverneur = DualKernelGovernor(..., receipt_signer=signataire)
+recu = gouverneur.adjudicate(...)["decision_receipt"]
+verify_receipt(recu, signataire.public_keys(), require=("ed25519", "ml-dsa-65")).valid
+```
+
+En ligne de commande : `python -m tenir_governance.receipts recu.json cles.json --require ml-dsa-65`.
+
 ---
 
 ## 4. Cycle de vie complet d'une opération

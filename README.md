@@ -321,6 +321,7 @@ The [guide](docs/agentic-governance-guide.md) continues with dispatch, the ackno
 | A finite measure outside `[0, 1]`, a boolean or a non-numeric value | Normally `InvalidArgumentError` (`INVALID_ARGUMENT`) before registration. Very large integers can raise `OverflowError` in the finiteness check. `None`, `NaN` and `±inf` are unknown and lead to `HOLD` unless a conclusive veto applies | Normalize measurements and pass `None` for missing data |
 | `ledger_full_verification_at_dispatch=True` | The whole hash chain is re-verified before every dispatch claim, under the quarantine gate: linear in the ledger, once per claim | Keep it on; `False` leaves the full verification to the caller's `verify_ledger()` |
 | Registry without `store_path` | Operation records live in process memory | `DurableOperationRegistry(store_path=...)` |
+| `receipt_signer=None` (5.8 line) | No signed receipt is issued | `ReceiptSigner({"key-id": ed25519_private_key, "key-id-pq": ml_dsa_65_private_key})`, extra `receipts`; the second key is optional |
 | `HashChainedLedger` | Decision entries are SHA-256 hash-chained, without key or signature, in process memory | Keep your own durable, signed record if you need one |
 | Monitoring client and kernel API | `SHADOW_PASSIVE`: a `HARD_VETO` is reported as `allow_with_intended_block`, a kernel `HOLD` as `allow_with_intended_hold`, and nothing is blocked | `operating_mode="ENFORCE"` (client) or `TENIR_MODE=ENFORCE` (API), or the governed path |
 
@@ -351,6 +352,7 @@ Each limit below was observed on the code of this line or is stated in the [chan
 python -m pip install tenir-governance              # governed path, monitoring client, CLIs
 python -m pip install "tenir-governance[api]"       # adds the HTTP API of tenir-kernel serve
 python -m pip install "tenir-governance[raft]"      # adds PySyncObj (development/test only) and cryptography (Ed25519)
+python -m pip install "tenir-governance[receipts]"  # 5.8 line: signed decision receipts (Ed25519, ML-DSA-65)
 python -m pip install "tenir-governance[test]"      # adds the pytest tooling, to run the suite from a checkout
 ```
 
