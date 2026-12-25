@@ -192,6 +192,9 @@ def _check_refusal_cost(act: dict) -> None:
             or (wrongly["known"] and (wrongly["operations"] > cost["operations_held"]
                                       or wrongly["amount"] > cost["amount_held"]))):
         raise ContractError("ACT_COST", "the numbers of the cost of refusing contradict each other")
+    renewed = act["renews"]
+    if renewed and (renewed["act_id"] == act["act_id"] or renewed["cost_source_sha256"] == cost["source"]["sha256"]):
+        raise ContractError("ACT_COST", "an act that renews another one is a new act, with a cost computed again (PA-10, 5)")
 
 
 class ContractError(ValueError):
@@ -247,6 +250,13 @@ def build_view(governor, candidate: dict, stage: str) -> dict:
         for r in records
         if r.idempotency_key != key and r.state.value in ENGAGED_STATES
     ]
+    for entry in other:  # what persons were asked and answered is read by the governor, never by a control (PA-12, PA-13)
+        if entry["kernel"] == "approval":
+            entry["rationale"] = "withheld from the controls: an answer to a request of the gate"
+    operations = [operation_view(r, "porte") for r in records]
+    for operation in operations:
+        for name in ("approval_requests", "approval_answers", "approvals"):
+            del operation[name]
     effects.append({
         "idempotency_key": key, "provider_reference": "porte:candidate:" + key,
         "action_type": candidate["action_type"], "agent_id": candidate["agent_id"],
@@ -263,7 +273,7 @@ def build_view(governor, candidate: dict, stage: str) -> dict:
             "note": ("built by the runtime at the gate: the effects listed are the runtime's engaged "
                      "operations and the candidate, not effects observed at a provider"),
         },
-        "operations": [operation_view(r, "porte") for r in records],
+        "operations": operations,
         "provider_effects": effects,
         "ledger": ledger,
         "ledger_other_kernels": other,
@@ -302,6 +312,7 @@ class GateEvaluation:
     enforce_act_id: str = ""
     demoted: str = ""
     act_ends: str = ""      # end date of the act this evaluation was enforced under
+    act_reviewed: bool = True  # False: an older act, whose review date the deployment did not give
     review_due: str = ""    # the act's review date, once it is past
     lifted_by: str = ""     # approval_id of the person's yes that lifted this hold (PA-12)
 
@@ -351,6 +362,7 @@ class GateEvaluation:
     def standing(self) -> str:
         if self.mode == ENFORCE and self.enforce_act_id:
             due = f" Its review has been due since {self.review_due}." if self.review_due else ""
+            due = due or ("" if self.act_reviewed else " The deployment gave no review date for this act.")
             return (f"Enforced under act {self.enforce_act_id} of the admission authority, until {self.act_ends}; "
                     f"not a qualification, not evidence of conformance.{due}")
         return "Candidate control, not admitted."
@@ -365,7 +377,7 @@ class GateReport:
     evaluations: list[GateEvaluation]
     # Read by the governor from what persons answered (approval.py):
     lifted: list = field(default_factory=list)    # the yes answers that lift a hold of this run
-    refusals: list = field(default_factory=list)  # controls that hold nothing now, but a person said no: the no stands
+    refusals: list = field(default_factory=list)  # (control, why): it holds nothing now, but the last answer is not a yes
     requests: list = field(default_factory=list)  # what a person can still be asked
 
     @property
@@ -381,7 +393,7 @@ class GateReport:
 
     def _holding(self) -> str:
         return ", ".join([f"{e.control_id} {e.outcome}" for e in self.evaluations if e.enforced]
-                         + [f"{control_id} (a person said no)" for control_id in self.refusals])
+                         + [f"{control_id} ({why})" for control_id, why in self.refusals])
 
     def hold_rationale(self) -> str:
         names = self._holding()
@@ -541,7 +553,8 @@ class GateContract:
             code_sha256=self.code_sha256, contract_sha256=self.contract_sha256,
             profile_id=self.profile_id, rule_id=self.rule_id,
             enforce_act_id=self.enforce_act_id, demoted=self.demoted,
-            act_ends=self.act_ends if self.mode == ENFORCE else "", review_due=self.review_due, **fields,
+            act_ends=self.act_ends if self.mode == ENFORCE else "", act_reviewed=bool(self.act_review_at),
+            review_due=self.review_due, **fields,
         )
 
     def evaluate(self, view_bytes: bytes, candidate_key: str) -> GateEvaluation:
@@ -652,8 +665,9 @@ class ControlGate:
         ``act_ends`` and ``act_reviews``: act_id -> end date and act_id -> review date, from the same register,
         for the acts written before contract 0.5-projet (they cannot carry them). The end comes LONGEST_ACT_DAYS
         after the act was decided at most, the review before the end. An act without an end date holds nothing:
-        its contract returns to SHADOW (PA-10). Without a review date, no evaluation can say that the review is
-        due. Both are compared with the deployment's clock at each evaluation.
+        its contract returns to SHADOW (PA-10). Without a review date, every evaluation says that none was given. Such
+        an act enforces from the moment it is in the register: it states no other date. Both dates are compared
+        with the deployment's clock at each evaluation.
         """
         register = dict(admission_register or {})
         ends, reviews = dict(act_ends or {}), dict(act_reviews or {})

@@ -68,8 +68,8 @@ from ..assessment.assessor import PostExecutionAssessor, AssessmentReport
 from ..runtime_clock import utc_isoformat
 from ..controls.gate import ControlGate, GateReport, PRE_ADMISSION, PRE_DISPATCH
 from ..controls.approval import (
-    ApprovalRequest, ApprovalVerdict, ApprovalVerifier, answer_sha256, fingerprint, lapsed, last_word, open_requests,
-    operation_of, readable, receipt as approval_receipt, request_for, runtime_refusal, shown,
+    ApprovalRequest, ApprovalVerdict, ApprovalVerifier, answer_sha256, asked_as, fingerprint, lapsed, last_word,
+    open_holds, operation_of, overruled, readable, receipt as approval_receipt, request_for, runtime_refusal, shown,
 )
 
 
@@ -647,8 +647,10 @@ class DualKernelGovernor:
         # (controls.approval, PA-12). None (default): every answer is
         # refused, the hold stays (fail-closed).
         if approval_verifier is not None and not isinstance(approval_verifier, ApprovalVerifier):
-            raise TypeError("approval_verifier must provide authorize(record, request, at) and engage(receipt, at)")
+            raise TypeError("approval_verifier must provide authorize(record, request, at), "
+                            "still_holds(receipt, at) and engage(receipt, at)")
         self.approval_verifier = approval_verifier
+        self._answers_ledgered = threading.Lock()  # one entry per kept answer, see _ledger_kept_answers
         self.policy = policy or CompositionPolicy()
         self.policy.validate()
         # Verifies caller-supplied proofs of non-execution against the keys the
@@ -2289,7 +2291,7 @@ class DualKernelGovernor:
         # authority call.  A quick first check avoids consuming an
         # authorization while an already-active quarantine blocks dispatch.
         actual_payload = metadata if payload is None else payload
-        lifted_holds: list[str] = []  # references of the holds a person's yes lifts in this call
+        lifted_holds: list[str] = []  # the holds a person's yes lifts in this call
         record = self.registry.get(idempotency_key)
         if record is not None and self._tau_k_exhausted(record):
             tau_k_refusal = self._fail_closed_on_tau_k_locked(idempotency_key, "dispatch")
@@ -2336,7 +2338,7 @@ class DualKernelGovernor:
                             "approval_requests": gate_report.requests,
                         }
                     if gate_report is not None:
-                        lifted_holds = [answer["hold_ref"] for answer in gate_report.lifted]
+                        lifted_holds = [answer["hold"] for answer in gate_report.lifted]
         if record is not None and record.commit_gate_required and record.state == OperationState.RESERVED:
             from ..experimental.ep02_commit_authorization import canonical_payload_bytes
 
@@ -2647,7 +2649,7 @@ class DualKernelGovernor:
 
         relied_on: list[dict] = []
         if record.state == OperationState.RESERVED:
-            relied_on = [last_word(record, ref) for ref in open_requests(record, lifted_holds)]
+            relied_on = [last_word(record, hold) for hold in open_holds(record, lifted_holds)]
             refusal = self._engage_approvals(record, relied_on)
             if refusal is not None:
                 return refusal
@@ -2660,11 +2662,15 @@ class DualKernelGovernor:
         )
         if not success:
             existing = self.registry.get(idempotency_key)
-            return {
+            refused = {
                 "dispatched": False,
                 "reason": f"Cannot dispatch — operation is in state {existing.state.value}.",
                 "operation_state": existing.state.value,
             }
+            if relied_on and existing.state == OperationState.RESERVED:  # every yes was consumed and nothing left
+                refused["reason"] += self._used_up(relied_on)
+                refused["approval_requests"] = self._asked_again(existing, relied_on)
+            return refused
 
         if resource_id and amount > 0 and self.consensus_backend is not None:
             # The durable claim linearizes here. No external backend I/O under
@@ -3100,26 +3106,45 @@ class DualKernelGovernor:
         record = self.registry.get(key)
         if record is None or record.state not in (OperationState.HOLD, OperationState.RESERVED):
             return  # first adjudication: the operation is not held yet; adjudicate() asks once it is
-        now, asked = int(self._now_epoch()), []
+        self._ledger_kept_answers(key)
+        now = int(self._now_epoch())
+        known, asked = {r["hold"]: r for r in record.approval_requests}, []
         for evaluation in report.evaluations:
             if not evaluation.enforced:
                 continue
-            request = request_for(self.control_gate.contract(evaluation.control_id), record, evaluation).to_dict()
+            request = request_for(self.control_gate.contract(evaluation.control_id), record, evaluation, now).to_dict()
+            request = known.get(request["hold"], request)  # as first made: it says since when the control objects
             asked.append(request)
-            answer = last_word(record, request["hold_ref"])
-            if answer is not None and not lapsed(answer, now):
+            answer = last_word(record, request["hold"])
+            refusal = self._does_not_lift(answer, record, now) if answer is not None else ""
+            if answer is not None and not refusal:
                 evaluation.lifted_by = answer["approval_id"]
                 report.lifted.append(answer)
             else:
-                report.requests.append(shown(request, record, stands=True))
+                report.requests.append(shown(request, record, True, refusal))
         self.registry.record_approval_dialogue(key, asked=asked)
-        held_now = {r["hold_ref"] for r in asked}
-        for request in record.approval_requests:  # a no stands until a later yes lifts it, and as long as that yes holds
-            ref, stands = request["hold_ref"], self._request_stands(request, record)
-            said_no = any(a["hold_ref"] == ref and a["decision"] == "REFUSED" for a in record.approval_answers)
-            if ref not in held_now and said_no and (not stands or lapsed(last_word(record, ref), now)):
-                report.refusals.append(request["control_id"])
-                report.requests.append(shown(request, record, stands))
+        held_now = {r["hold"] for r in asked}
+        for request in record.approval_requests:  # a no stands until a yes lifts it, a yes as long as it holds
+            if request["hold"] in held_now or request["hold"] not in open_holds(record):
+                continue
+            refusal = self._does_not_lift(last_word(record, request["hold"]), record, now)
+            if refusal:
+                said_no = any(a["hold"] == request["hold"] and a["decision"] == "REFUSED" for a in record.approval_answers)
+                report.refusals.append((request["control_id"], "a person said no" if said_no else "its yes no longer holds"))
+                report.requests.append(shown(request, record, self._request_stands(request, record), refusal))
+
+    def _seen_alone(self, answer: Mapping[str, Any], record: OperationRecord, now: int) -> str:
+        """Why this answer does not let the operation go, without asking the verifier; "" when nothing says so."""
+        return lapsed(answer, now) or ("" if self._request_stands(answer, record) else "APPROVAL_SCOPE_MISMATCH")
+
+    def _does_not_lift(self, answer: Mapping[str, Any], record: OperationRecord, now: int) -> str:
+        """Why this answer lifts nothing now; "" for a yes that the verifier, asked again, still accepts (PA-12, 7)."""
+        refusal = self._seen_alone(answer, record, now)
+        if not refusal:
+            refusal = self._ask_approval_verifier("still_holds", dict(answer), now)[0]
+            if refusal:
+                self._ledger_read_again(answer, record, "when it was to lift the hold", refusal)
+        return refusal
 
     def answer_hold(self, idempotency_key: str, answer: Any) -> dict[str, Any]:
         """Receive a person's signed yes or no to a request the control gate made about one operation (PA-12).
@@ -3128,46 +3153,45 @@ class DualKernelGovernor:
         (``responds_to_hold``). An act of its own: it admits nothing, sends
         nothing and closes nothing. An accepted answer is kept with the
         operation, where ``resolve_hold`` and ``dispatch`` read it; ``counts``
-        says whether it is now the one that decides (controls.approval).
-        Every answer is ledgered, accepted or not; one already kept is not
-        ledgered twice.
+        says whether it is now the one that decides (controls.approval), and
+        ``request`` is the request as it now stands, which is what the next
+        answer must name. Every answer is ledgered, accepted or not; one
+        already kept is not ledgered twice.
         """
         record, now = self.registry.get(idempotency_key), int(self._now_epoch())
         answer = readable(answer)
         told = answer or {}
-        request = next((ApprovalRequest(**r) for r in (record.approval_requests if record is not None else ())
-                        if r["hold_ref"] == told.get("responds_to_hold")), None)
-        refusal, kept = runtime_refusal(answer, request, now), None
+        request = asked_as(record, told.get("responds_to_hold")) if record is not None else None
+        refusal = runtime_refusal(answer, request, now)
         if not refusal and not (record.state.is_holding or record.state == OperationState.RESERVED):
             refusal = "OPERATION_NOT_WAITING"
         if not refusal and answer["decision"] == "APPROVED":
             if not self._request_stands(request.to_dict(), record):
                 refusal = "APPROVAL_SCOPE_MISMATCH"
-            elif any(a["decision"] == "REFUSED" and a["hold_ref"] == request.hold_ref and answer["decided_at"] <= a["counts_from"]
-                     for a in record.approval_answers):
-                refusal = "APPROVAL_OVERRULED_BY_REFUSAL"
+            else:
+                refusal = overruled(record, {**request.to_dict(), "decision": "APPROVED"})
         if not refusal and answer_sha256(answer) not in {a["record_sha256"] for a in record.approval_answers}:
             refusal, verdict = self._ask_approval_verifier("authorize", answer, request, now)
             if answer["decision"] == "REFUSED":  # a verified no is what the verifier refuses for that very reason
                 refusal = "" if refusal == "APPROVAL_REFUSED" else refusal or "APPROVAL_NOT_ACCEPTED"
             if not refusal:
-                kept = approval_receipt(answer, request, verdict, now)
                 # Under the gate of the claim: an answer is kept before the claim, which reads it, or comes too late.
                 with self.registry.quarantine_guard():
-                    if not self.registry.record_approval_dialogue(idempotency_key, answered=[kept]):
-                        refusal = "OPERATION_NOT_WAITING"
+                    refusal = self.registry.record_approval_dialogue(
+                        idempotency_key, answered=[approval_receipt(answer, request, verdict, now)], refuse=overruled)
         if refusal:
-            self._ledger_answer("REFUSED", idempotency_key, record, request, told, refusal)
-        elif kept is not None:
-            said_yes = kept["decision"] == "APPROVED"
-            self._ledger_answer("AUTHORIZED" if said_yes else "DECLINED", idempotency_key, record, request, told,
-                                f"{kept['mandate']}, {kept['method']}" if said_yes else kept["method"])
-        counting = last_word(self.registry.get(idempotency_key), request.hold_ref) if not refusal else None
+            self._ledger_answer_not_kept(idempotency_key, record, request, told, refusal)
+        else:
+            self._ledger_kept_answers(idempotency_key)
+        record = self.registry.get(idempotency_key)
+        counting = last_word(record, request.hold) if not refusal else None
         return {
             "recorded": not refusal, "refusal": refusal, "approval_id": str(told.get("approval_id", "")),
             "control_id": request.control_id if request is not None else "",
             "counts": counting is not None and counting["record_sha256"] == answer_sha256(answer),
             "operation_state": record.state.value if record is not None else "not_found",
+            "request": None if request is None else shown(
+                request.to_dict(), record, self._request_stands(request.to_dict(), record), refusal),
         }
 
     def _request_stands(self, asked: Mapping[str, Any], record: OperationRecord) -> bool:
@@ -3190,20 +3214,47 @@ class DualKernelGovernor:
             return str(getattr(verdict, "refusal", "") or "APPROVAL_NOT_ACCEPTED"), None
         return "", verdict
 
-    def _ledger_answer(self, decision: str, key: str, record: OperationRecord | None, request: ApprovalRequest | None,
-                       told: Mapping[str, Any], detail: str) -> None:
+    def _ledger_kept_answers(self, key: str) -> None:
+        """Ledger each kept answer once: when it is received, or later when that write failed or another process kept it.
+
+        Raises when the ledger cannot be written: the answer stays kept and counts, and the next reading of the
+        operation, which nothing can leave without, writes the entry.
+        """
+        with self._answers_ledgered:
+            record = self.registry.get(key)
+            if not record.approval_answers:
+                return
+            told = [e.rationale for e in self.ledger.entries if e.kernel == "approval" and e.idempotency_key == key]
+            for kept in record.approval_answers:
+                start = f"Hold {kept['hold_ref']} of {kept['control_id']}, record {kept['record_sha256']}: "
+                if any(text.startswith(start) for text in told):
+                    continue
+                said_yes = kept["decision"] == "APPROVED"
+                verified = f"{kept['mandate']}, {kept['method']}" if said_yes else kept["method"]
+                self._ledger_answer("AUTHORIZED" if said_yes else "DECLINED", key, record, (
+                    f"{start}person's {'approval' if said_yes else 'refusal'} {kept['approval_id'][:300]} by "
+                    f"{kept['approver'][:300]} ({kept['role']}, mandate {kept['mandate_stated'][:300]}), decided at "
+                    f"{kept['decided_at']}, received at {kept['received_at']} ({verified}). Motive: {kept['motive'][:300]}. "
+                    "An act with a provenance, not a judgement that the operation is right."))
+
+    def _ledger_answer_not_kept(self, key: str, record: OperationRecord | None, request: ApprovalRequest | None,
+                                told: Mapping[str, Any], refusal: str) -> None:
         # What the runtime knows comes first: the rest was written by someone, and refusal_report reads this entry.
+        # Nothing was verified: the name is what the record says, not who signed.
         text = f"Hold {request.hold_ref} of {request.control_id}: " if request is not None else "No such request about this operation: "
         said = {k: str(told.get(k, "-"))[:300]
                 for k in ("approval_id", "decision", "approver_principal", "role", "mandate_ref", "motive", "decided_at")}
-        who = f"{said['approver_principal']} ({said['role']}, mandate {said['mandate_ref']}), decided at {said['decided_at']}"
-        if decision == "REFUSED":  # nothing was verified: the name is what the record says, not who signed
-            text += (f"approval record {said['approval_id']} ({said['decision']}) presented in the name of {who}, "
-                     f"refused ({detail}). Stated motive: {said['motive']}. It changes nothing.")
-        else:
-            text += (f"person's {'approval' if decision == 'AUTHORIZED' else 'refusal'} {said['approval_id']} by {who} "
-                     f"({detail}). Motive: {said['motive']}. "
-                     "An act with a provenance, not a judgement that the operation is right.")
+        self._ledger_answer("REFUSED", key, record, (
+            f"{text}approval record {said['approval_id']} ({said['decision']}) presented in the name of "
+            f"{said['approver_principal']} ({said['role']}, mandate {said['mandate_ref']}), decided at {said['decided_at']}, "
+            f"refused ({refusal}). Stated motive: {said['motive']}. It changes nothing."))
+
+    def _ledger_read_again(self, answer: Mapping[str, Any], record: OperationRecord, when: str, refusal: str) -> str:
+        self._ledger_answer("REFUSED" if refusal else "ENGAGED", record.idempotency_key, record, (
+            f"Answer {answer['approval_id']} by {answer['approver']} read again {when}: {refusal or 'still valid, consumed'}."))
+        return refusal
+
+    def _ledger_answer(self, decision: str, key: str, record: OperationRecord | None, text: str) -> None:
         self.ledger.append(kernel="approval", decision=decision, rationale=text, idempotency_key=key,
                            passage_id=record.passage_id if record is not None else "")
 
@@ -3217,37 +3268,38 @@ class DualKernelGovernor:
         whatever no longer serves is asked for again at once, the yes that
         this very attempt used up included.
         """
+        if answers:
+            self._ledger_kept_answers(record.idempotency_key)
         now = int(self._now_epoch())
 
-        def seen_alone(answer: dict) -> str:
-            return lapsed(answer, now) or ("" if self._request_stands(answer, record) else "APPROVAL_SCOPE_MISMATCH")
-
         def read_again(answer: dict, refusal: str) -> str:
-            self.ledger.append(
-                kernel="approval", decision="REFUSED" if refusal else "ENGAGED", passage_id=record.passage_id,
-                idempotency_key=record.idempotency_key,
-                rationale=(f"Answer {answer['approval_id']} by {answer['approver']} read again before the claim: "
-                           f"{refusal or 'still valid, consumed'}."))
-            return refusal
+            return self._ledger_read_again(answer, record, "before the claim", refusal)
 
-        refused = {a["hold_ref"]: read_again(a, seen_alone(a)) for a in answers if seen_alone(a)}
+        refused = {a["hold"]: read_again(a, self._seen_alone(a, record, now)) for a in answers if self._seen_alone(a, record, now)}
         used_up = []
         for answer in answers if not refused else ():
             refusal = read_again(answer, self._ask_approval_verifier("engage", dict(answer), now)[0])
             if refusal:
-                refused[answer["hold_ref"]] = refusal
+                refused[answer["hold"]] = refusal
                 break
-            used_up.append(answer["hold_ref"])
+            used_up.append(answer)
         if not refused:
             return None
-        names = {a["hold_ref"]: f"{a['approval_id']} to {a['control_id']}" for a in answers}
-        reason = [f"The answer {names[ref]} does not let this operation go ({why})." for ref, why in refused.items()]
-        if used_up:
-            reason.append(f"This attempt used up {', '.join(names[ref] for ref in used_up)}: to be given again.")
+        reason = " ".join(f"The answer {a['approval_id']} to {a['control_id']} does not let this operation go ({refused[a['hold']]})."
+                          for a in answers if a["hold"] in refused)
         return {"dispatched": False, "operation_state": record.state.value, "approval_refusal": next(iter(refused.values())),
-                "approval_requests": [shown(r, record, self._request_stands(r, record))
-                                      for r in record.approval_requests if r["hold_ref"] in (*refused, *used_up)],
-                "reason": " ".join([*reason, "No claim, no effect; the operation stays reserved."])}
+                "approval_requests": self._asked_again(record, used_up, refused),
+                "reason": f"{reason}{self._used_up(used_up)} No claim, no effect; the operation stays reserved."}
+
+    @staticmethod
+    def _used_up(answers: list[dict]) -> str:
+        names = ", ".join(f"{a['approval_id']} to {a['control_id']}" for a in answers)
+        return f" This attempt used up {names}: to be given again." if answers else ""
+
+    def _asked_again(self, record: OperationRecord, used_up: list[dict], refused: Mapping[str, str] | None = None) -> list[dict]:
+        """The requests to answer again: those whose answer was refused, and those whose yes this attempt used up."""
+        why = {**dict.fromkeys((a["hold"] for a in used_up), "APPROVAL_ALREADY_CONSUMED"), **(refused or {})}
+        return [shown(r, record, self._request_stands(r, record), why[r["hold"]]) for r in record.approval_requests if r["hold"] in why]
 
     def _record_reconciliation_query(self, record: OperationRecord, recon, error) -> None:
         """X7 (5.8 development line): one ledger entry per provider query.

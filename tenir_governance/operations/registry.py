@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict, replace
 from enum import Enum
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 from uuid import uuid4
 
 from .payload_binding import EMPTY_PAYLOAD_HASH
@@ -1388,11 +1388,13 @@ class DurableOperationRegistry:
                     flock.close()
 
     def record_approval_dialogue(self, idempotency_key: str, *, asked: Iterable[dict] = (),
-                                 answered: Iterable[dict] = ()) -> bool:
+                                 answered: Iterable[dict] = (),
+                                 refuse: Callable[["OperationRecord", dict], str] = lambda _record, _answer: "") -> str:
         """Add what persons were asked about a waiting operation, and what they answered (PA-12).
 
-        Nothing is replaced or removed, and nothing is written twice. False when the operation
-        no longer waits: an answer that comes too late changes nothing.
+        Nothing is replaced or removed, and nothing is written twice. Returns why nothing was added, "" otherwise:
+        the operation no longer waits, or ``refuse(record, answer)`` says why an answer no longer applies to the
+        record as every process has left it.
         """
         with self._lock:
             if self._corrupted:
@@ -1403,10 +1405,14 @@ class DurableOperationRegistry:
                     self._load()
                 record = self._records.get(idempotency_key)
                 if record is None or not (record.state.is_holding or record.state == OperationState.RESERVED):
-                    return False
+                    return "OPERATION_NOT_WAITING"
+                answered = list(answered)
+                refusal = next(filter(None, (refuse(record, answer) for answer in answered)), "")
+                if refusal:
+                    return refusal
                 before = record.approval_requests, record.approval_answers
-                known = {r["hold_ref"] for r in before[0]}, {r["record_sha256"] for r in before[1]}
-                new = ([dict(r) for r in asked if r["hold_ref"] not in known[0]],
+                known = {r["hold"] for r in before[0]}, {r["record_sha256"] for r in before[1]}
+                new = ([dict(r) for r in asked if r["hold"] not in known[0]],
                        [dict(r) for r in answered if r["record_sha256"] not in known[1]])
                 if any(new):
                     record.approval_requests, record.approval_answers = before[0] + new[0], before[1] + new[1]
@@ -1415,7 +1421,7 @@ class DurableOperationRegistry:
                     except BaseException:
                         record.approval_requests, record.approval_answers = before
                         raise
-                return True
+                return ""
             finally:
                 if flock:
                     flock.close()

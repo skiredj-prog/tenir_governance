@@ -14,12 +14,15 @@ not say how a gate asks for one; this module is that missing side, and nothing m
    by someone other than the requesting agent, for a control whose contract allows a yes. The deployment's
    ``approval_verifier`` checks who signed and under which mandate (D-05). An accepted answer is kept with the
    operation; every answer is ledgered, accepted or not;
-4. admission and dispatch read what was kept. Immediately before the claim, every yes the operation relies on
-   is read again, by the runtime then by the verifier, which consumes it.
+4. admission and dispatch read what was kept. The verifier is asked again when a yes is about to lift a hold,
+   then immediately before the claim, where it consumes every yes the operation relies on.
 
 A person has the last word. A no counts as soon as it is received, whatever its date, and holds the operation even
-when the control has stopped objecting. Only a yes to the same request, signed after the no was received, lifts it;
-whoever is asked again is shown the earlier answers. Closing the operation is a separate act.
+when the control has stopped objecting. Every no changes the reference of the request (``hold_ref``): the new one is
+the digest of the hold and of every no received so far, so it can be given only once they are kept, and the request
+that carries it shows them with their reasons. A yes counts when it names the request as it now stands. The order
+between a no and a yes therefore never rests on a clock, and a yes signed on an earlier view of the request does not
+lift the no. Closing the operation is a separate act.
 
 No verifier configured: every answer is refused. The runtime holds no key that could sign one. A yes lifts the
 hold of the control it names and nothing else: never a kernel decision, the quarantine, a budget, tau_K, the
@@ -76,8 +79,10 @@ class ApprovalRequest:
     act_id: str
     rule_text: str
     found: dict              # the control's answer for this operation; an error means the rule was not checked
-    hold_ref: str            # changes with what was found: a yes to one finding does not answer another
-    held_at: int | None      # None: the operation's record does not say
+    hold: str                # this control, this rule and this finding, for this operation: the same after a no
+    hold_ref: str            # what an answer names: ``hold`` at first, then another reference after each no
+    held_at: int | None      # since when the operation waits; None: its record does not say
+    blocked_at: int          # since when this control objects to it
     allowed: bool
     role: str = ""
     max_validity_hours: int = 0
@@ -114,6 +119,10 @@ class ApprovalVerifier(Protocol):
         """
         ...
 
+    def still_holds(self, receipt: Mapping[str, Any], at: int) -> ApprovalVerdict:
+        """Called when a kept yes is about to lift a hold: would ``engage`` accept it now? Consumes nothing."""
+        ...
+
     def engage(self, receipt: Mapping[str, Any], at: int) -> ApprovalVerdict:
         """Called immediately before the claim, with what was kept of the yes: does it still hold? If so it is consumed."""
         ...
@@ -129,8 +138,8 @@ def operation_of(record) -> dict:
             "parameters": {"amount": minor_units(record.amount), "payload_sha256": record.payload_hash}}
 
 
-def request_for(contract, record, evaluation) -> ApprovalRequest:
-    """The request for one control that holds one operation; it says why when no yes is possible."""
+def request_for(contract, record, evaluation, at: int) -> ApprovalRequest:
+    """The request for one control that holds one operation, first made at ``at``; it says why when no yes is possible."""
     operation, held_at = operation_of(record), _held_at(record)
     says = contract.contract.get("human_approval") or {
         "allowed": False, "why": f"contract {contract.contract_version} does not say whether a person may approve",
@@ -143,11 +152,12 @@ def request_for(contract, record, evaluation) -> ApprovalRequest:
              "lines": [dict(line) for line in evaluation.candidate_lines]}
     reference = hashlib.sha256(canonical([contract.control_id, contract.stage, contract.contract_sha256,
                                           record.idempotency_key, found])).hexdigest()
+    hold = f"HOLD:{contract.control_id}:{reference[:32]}"
     return ApprovalRequest(
         operation=operation, operation_fingerprint=fingerprint(operation), attempt_id=record.idempotency_key,
         control_id=contract.control_id, stage=contract.stage, policy_version=contract.contract_sha256,
         act_id=contract.enforce_act_id, rule_text=contract.contract["source"]["rule_text"], found=found,
-        hold_ref=f"HOLD:{contract.control_id}:{reference[:32]}", held_at=held_at, allowed=bool(says["allowed"]),
+        hold=hold, hold_ref=hold, held_at=held_at, blocked_at=at, allowed=bool(says["allowed"]),
         role=says.get("role", ""), max_validity_hours=int(says.get("max_validity_hours", 0)),
         why_not=says.get("why", ""), ask=says.get("ask", ""))
 
@@ -159,6 +169,25 @@ def _held_at(record) -> int | None:
     else:  # a record written by 5.7.7 or earlier has no history
         at = next((s["at"] for s in reversed(record.state_history) if s["state"] == record.state.value), "")
     return int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()) if at else None
+
+
+def references(record, hold: str) -> list[str]:
+    """Every reference the request about this hold has had: the first, then one more for each no. The last one counts."""
+    said_no = [a["record_sha256"] for a in record.approval_answers if a["hold"] == hold and a["decision"] == "REFUSED"]
+    return [hold] + [f"{hold}/{n}-{hashlib.sha256(canonical([hold, said_no[:n]])).hexdigest()[:32]}"
+                     for n in range(1, len(said_no) + 1)]
+
+
+def asked_as(record, reference: Any) -> ApprovalRequest | None:
+    """The kept request that had this reference, now or before a no; None when the runtime never gave it."""
+    return next((ApprovalRequest(**{**kept, "hold_ref": reference}) for kept in record.approval_requests
+                 if reference in references(record, kept["hold"])), None)
+
+
+def overruled(record, answer: Mapping[str, Any]) -> str:
+    """A yes signed on a view of the request that lacks a no received since; "" otherwise. Read with the store locked."""
+    current = answer["decision"] == "REFUSED" or answer["hold_ref"] == references(record, answer["hold"])[-1]
+    return "" if current else "APPROVAL_OVERRULED_BY_REFUSAL"
 
 
 def readable(answer: Any) -> dict | None:
@@ -203,33 +232,36 @@ def runtime_refusal(answer: dict | None, request: ApprovalRequest | None, at: in
 def receipt(answer: Mapping[str, Any], request: ApprovalRequest, verdict: ApprovalVerdict | None, at: int) -> dict:
     """What is kept of an accepted answer: the request, who answered what, under which mandate, why, when, verified how.
 
-    A no has no verdict: its signature is verified, its mandate is the one it states. A yes counts from its date, a no
-    from its reception: a signer's clock that runs slow does not let the operation go.
+    A no has no verdict: its signature is verified, its mandate is the one it states.
     """
     said_yes = answer["decision"] == "APPROVED"
     return {
         **request.to_dict(), "approval_id": answer["approval_id"], "decision": answer["decision"],
         "approver": answer["approver_principal"], "mandate": verdict.mandate if said_yes else answer["mandate_ref"],
-        "motive": answer["motive"], "decided_at": answer["decided_at"], "counts_from": answer["decided_at"] if said_yes else at,
+        "mandate_stated": answer["mandate_ref"], "motive": answer["motive"], "decided_at": answer["decided_at"],
         "valid_until": min(answer["expires_at"], verdict.valid_until) if said_yes else 0, "received_at": at,
         "method": verdict.method if said_yes else "verified", "flags": list(verdict.flags) if said_yes else [],
         "record_sha256": answer_sha256(answer),
     }
 
 
-def last_word(record, hold_ref: str) -> dict | None:
-    """The answer that counts for one request: the latest (see ``receipt``), a no before a yes at the same second."""
-    answers = [a for a in record.approval_answers if a["hold_ref"] == hold_ref]
-    return max(reversed(answers), key=lambda a: (a["counts_from"], a["decision"] == "REFUSED"), default=None)
+def last_word(record, hold: str) -> dict | None:
+    """The answer that counts for one hold: the last yes to the request as it now stands, else the last no."""
+    current = references(record, hold)[-1]
+    said = [a for a in reversed(record.approval_answers) if a["hold"] == hold]
+    return next((a for a in said if a["decision"] == "APPROVED" and a["hold_ref"] == current),
+                next((a for a in said if a["decision"] == "REFUSED"), None))
 
 
-def shown(asked: Mapping[str, Any], record, stands: bool) -> dict:
-    """A kept request as a person sees it now: with the answers already given, and whether a yes is still possible."""
-    earlier = [{name: a[name] for name in ("approval_id", "decision", "approver", "motive", "decided_at")}
-               for a in record.approval_answers if a["hold_ref"] == asked["hold_ref"]]
+def shown(asked: Mapping[str, Any], record, stands: bool, refusal: str = "") -> dict:
+    """A kept request as a person sees it now: its present reference, the answers already given (their digests let the
+    reader recompute it), why the last one does not let the operation go, and whether a yes is still possible."""
+    earlier = [{name: a[name] for name in ("approval_id", "decision", "approver", "motive", "decided_at", "record_sha256")}
+               for a in record.approval_answers if a["hold"] == asked["hold"]]
     changed = {} if stands else {"allowed": False, "ask": "whoever requested this operation, for a new one",
                                  "why_not": "its rule or its content is no longer the one this request names"}
-    return {**asked, **changed, "earlier_answers": earlier}
+    return {**asked, **changed, "hold_ref": references(record, asked["hold"])[-1], "earlier_answers": earlier,
+            "last_answer_refused": refusal}
 
 
 def lapsed(answer: Mapping[str, Any], at: int) -> str:
@@ -239,12 +271,12 @@ def lapsed(answer: Mapping[str, Any], at: int) -> str:
     return "" if at < answer["valid_until"] else "APPROVAL_EXPIRED"
 
 
-def open_requests(record, lifted=()) -> list[str]:
-    """The requests whose last answer must be a yes for this operation to leave.
+def open_holds(record, lifted=()) -> list[str]:
+    """The holds whose last answer must be a yes for this operation to leave.
 
-    Those a yes answered at admission, those a yes lifts now (``lifted``), and those a person said no to: a control
+    Those a yes lifted at admission, those a yes lifts now (``lifted``), and those a person said no to: a control
     that has stopped objecting does not undo a person's no.
     """
-    refs = [a["hold_ref"] for a in record.approvals] + list(lifted) + [
-        a["hold_ref"] for a in record.approval_answers if a["decision"] == "REFUSED"]
-    return list(dict.fromkeys(refs))
+    holds = [a["hold"] for a in record.approvals] + list(lifted) + [
+        a["hold"] for a in record.approval_answers if a["decision"] == "REFUSED"]
+    return list(dict.fromkeys(holds))
