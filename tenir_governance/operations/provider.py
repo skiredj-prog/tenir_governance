@@ -351,7 +351,7 @@ class StripeProvider:
         )
 
     Note: This adapter requires the `stripe` package. Install with:
-        pip install tenir-governance[stripe]
+        pip install stripe
 
     The adapter fails closed: any unhandled exception returns UNKNOWN,
     never CONFIRMED.
@@ -366,7 +366,9 @@ class StripeProvider:
         """
         Args:
             api_key: Stripe API key (sk_test_... or sk_live_...).
-            timeout_seconds: Request timeout. On timeout, returns UNKNOWN.
+            timeout_seconds: Not applied: the Stripe SDK does not read it and
+                keeps its own request timeout, 80 seconds by default. On
+                timeout, returns UNKNOWN.
             currency: Default currency for payments.
         """
         self._api_key = api_key
@@ -382,7 +384,7 @@ class StripeProvider:
             except ImportError as e:
                 raise ImportError(
                     "Stripe provider requires the 'stripe' package. "
-                    "Install with: pip install tenir-governance[stripe]"
+                    "Install with: pip install stripe"
                 ) from e
             stripe.api_key = self._api_key
             stripe.timeout = self._timeout
