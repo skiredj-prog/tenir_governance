@@ -4227,7 +4227,6 @@ class DualKernelGovernor:
                             rationale=composed_rationale, passage_id=passage.passage_id,
                             idempotency_key=idem_key,
                         )
-                        _compensate_reservation_taken_now(composed_rationale)
                     else:
                         success, _prev = self.registry.transition_to(
                             idem_key, OperationState.RESERVED,
@@ -4245,7 +4244,10 @@ class DualKernelGovernor:
                                 "Re-adjudication produced PASS/FLAG but RESERVED "
                                 "transition failed — staying in HOLD."
                             )
-                            _compensate_reservation_taken_now(composed_rationale)
+            if not hold_resolved:
+                # After the gate, as at admission: a slow budget backend must
+                # not delay the activation of an emergency quarantine.
+                _compensate_reservation_taken_now(composed_rationale)
         elif composed_decision == Decision.HARD_VETO.value:
             held_record = self.registry.get(idem_key)
             # Only release a reservation that this durable operation actually owns.
