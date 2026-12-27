@@ -1,15 +1,17 @@
 # TENIR-Gov developer quickstart
 
-The quickstart ships with TENIR-Gov 5.7.6 (`tenir_governance/quickstart.py`, present since the unpublished 5.7.5 candidate); the 5.7.0 package predates it. The setup below installs from a checkout containing this guide.
+The quickstart ships with the published TENIR-Gov releases 5.7.6 and 5.7.7 (`tenir_governance/quickstart.py`, present since the unpublished 5.7.5 candidate); the 5.7.0 package predates it. Install it from PyPI, or from a checkout containing this guide.
 
 ## Setup
 
-Use Python 3.10 or later, preferably in a virtual environment. From the repository root:
+Use Python 3.10 or later, preferably in a virtual environment. From PyPI:
 
 ```sh
-python -m pip install -e .
+python -m pip install tenir-governance==5.7.7
 python -m tenir_governance.quickstart preflight
 ```
+
+`preflight` reports `TENIR-Gov 5.7.7`. From the repository root of a checkout, `python -m pip install -e .` installs the same walkthrough with the checked-out source.
 
 ## See the benefit within five minutes after setup
 

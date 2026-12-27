@@ -1,6 +1,10 @@
 # Caller contract: STALE and CONTRADICTORY measurements
 
-Status: candidate documentation for 5.7.7, not released. It states a declared
+Status: documentation for 5.7.7, published on PyPI on 2026-12-16 (tag `v5.7.7`,
+commit `a959dc3`). It was written while 5.7.7 was a candidate; the columns
+headed "5.7.7 candidate" below were observed before release, and the
+NaN/None dispositions of the table in point 4 were observed again on the
+published 5.7.7 wheel on 2026-12-24, with the same result. It states a declared
 limit of this runtime: TENIR-Gov does not detect STALE or CONTRADICTORY
 measurements, and depends on its caller for them. Written on 2026-11-23 under
 the author's decision of that day ("explicit caller contract now, native

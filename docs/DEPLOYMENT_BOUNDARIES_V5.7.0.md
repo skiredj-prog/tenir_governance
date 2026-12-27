@@ -4,6 +4,8 @@
 **Release SHA:** `47ef67e3efc5f3008896a7d88bebf929fa0a98f0`  
 **Scope:** single-host; FM-20 open; multi-host production unsupported.
 
+**Later releases (note of 2026-12-24):** these boundaries still hold for the published 5.7.6 and 5.7.7. The current release is 5.7.7 (tag `v5.7.7`, commit `a959dc3`): install it with `python -m pip install "tenir-governance==5.7.7"`. The `release.version` of a manifest must equal the installed package version (`5.7.7` for the current release), or production startup is refused (`require_production_manifest` in `tenir_governance/deployment_safety.py`). The `5.7.0` values below are those of the v5.7.0 release.
+
 ## Separate operations
 
 **Installation:** `python -m pip install "tenir-governance==5.7.0"` obtains the package; it does **not** enable a production-safe runtime or prove conformance.

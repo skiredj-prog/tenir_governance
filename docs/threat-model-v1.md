@@ -1,5 +1,7 @@
 # TENIR-Gov threat model v1 — v5.7.0 source line
 
+**Applicability to later releases (note of 2026-12-24):** this table was assessed on the v5.7.0 source line and has not been re-assessed row by row since. The published 5.7.6 (2026-11-20) and 5.7.7 (2026-12-16) keep its boundaries: single host, FM-20 open, multi-host startup and production Raft refused (`tenir_governance/deployment_safety.py` at tag `v5.7.7`). The controls they add are listed in the [changelog](../CHANGELOG.md) and, for 5.7.7, in the [release declaration](5.7.7-release-declaration.md) and [what 5.7.7 excludes](5.7.7-scope.md). The 5.7.5 named below was never published.
+
 **Review state:** bounded source-code assessment, not a certification. Publication status requires checking the actual GitHub tag/release and PyPI artifact; this file alone does not establish either. Independent Harv review is not asserted as completed.
 
 ## Covered controls
