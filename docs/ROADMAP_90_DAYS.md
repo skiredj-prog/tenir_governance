@@ -11,6 +11,7 @@ This plan is kept as written in October 2026. What happened since:
 - **5.7.5** was merged on `main` (`42513bf`) but never tagged or published.
 - **5.7.6** was published on 2026-11-20 (tag `v5.7.6`, `1881c90`).
 - **5.7.7** was published on 2026-12-16 (tag `v5.7.7`, `a959dc3`). It is a bounded single-host release, not REG-qualified, with no independent review established.
+- **5.7.8** and **5.7.6.1** (tags `v5.7.8` and `v5.7.6.1`) correct a security defect of `StripeProvider` in these two releases. See the changelog.
 - **5.8.0** (multi-host, FM-20) has not been released. FM-20 remains open.
 
 ## Release sequence

@@ -138,7 +138,7 @@ def test_conflicting_environment_aliases_fail_closed():
 
 
 def test_kernel_and_governance_release_versions_match():
-    assert tenir_kernel.__version__ == tenir_governance.__version__ == "5.7.7"
+    assert tenir_kernel.__version__ == tenir_governance.__version__ == "5.7.8"
 
 
 def test_api_startup_refuses_multi_host_scope(monkeypatch):

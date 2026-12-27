@@ -1,8 +1,53 @@
 # Changelog
 
-## [Unreleased] — 5.8.0 line
+## [5.7.8] — Security fix for `StripeProvider`, same line and same boundaries as 5.7.7
 
-- **The source distribution now carries the files the test suite reads.** `tests/test_guide_examples.py` executes every Python block of `docs/agentic-governance-guide.md`, but no `MANIFEST.in` existed, so the sdist shipped the tests without the guide: run from an unpacked 5.7.6 or 5.7.7 sdist the suite reported one failure, `FileNotFoundError` on that path, with nothing wrong in the code. The guide, this changelog and `CITATION.cff` now travel with the sdist. Published wheels and the published 5.7.7 distribution are unchanged; this takes effect in the next release's artifacts.
+Tagged `v5.7.8`. The publication date is the one PyPI shows. This release is 5.7.7 with one security defect corrected, the corrections postponed from 5.7.7, and the documentation brought up to date. Its boundaries are those of 5.7.7: one host, one governor process, not REG-qualified, `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`. **No independent review of this release has been established.** The changes were written and tested with AI assistance. The REG measurements of 5.7.7 belong to the revision they were made on and do not carry over.
+
+### Security
+
+- **With `StripeProvider`, a lost operation could be settled by the payment of another one.** When the reply to a payment is lost, the operation stays `UNKNOWN`, and `reconcile_unknown()` looks for its payment in Stripe by the operation's idempotency key. Three ways led to a payment made for another operation:
+  1. the content of a payment was written over the runtime's own metadata, so a content that carried `tenir_idempotency_key` gave its payment the name of another operation;
+  2. Stripe compares without regard to case, so the payment of `Invoice-900` answered for `invoice-900`;
+  3. a double quote in an idempotency key changed the search itself, up to accepting any payment that succeeded.
+
+  If that other payment had succeeded, the lost operation became `CONFIRMED`. If it had not, the operation became `FAILED` and its budget was given back, even when its own payment had really been made, so it could be paid twice. The three ways exist in every published version from 5.3.1 to 5.7.7. They require `StripeProvider`, a lost reply, and a content or a key that an agent chose. For the second one, two keys that differ by case are enough, with no intent.
+
+  The runtime's metadata is now written last and cannot be replaced, quotes are escaped, and a payment settles an operation only if it carries exactly its key. When several payments carry it, or when the answer does not fit in one page, the operation stays `UNKNOWN` and `provider_error` names the payments, for a person to tell which one is right and to settle the operation: `confirm()`, or `fail()` with an authenticated attestation that it was not executed.
+- **Check the operations an earlier version left `UNKNOWN` before you reconcile them.** A payment made by an affected version keeps the name its content gave it, and this release cannot tell that name from a true one. Compare the amount and the date with the operation. Stripe's list of events, which goes back 30 days, also gives the key really used: `request.idempotency_key` of the payment's `payment_intent.created` event.
+- **If you cannot upgrade**, refuse or remove every entry of a payment's content whose name starts with `tenir_`, and accept only idempotency keys made of lower-case letters, digits and hyphens. This closes the three ways in any version. Versions 5.3.1 to 5.6.0 have another defect here, corrected in 5.6.1: they close an operation as `FAILED` when Stripe's search answers nothing, although a recent payment may not be searchable yet. With them, look in Stripe yourself before each reconciliation.
+
+The defect was reproduced in the adapter of every affected version, and through the whole runtime with 5.7.6 and 5.7.7, using the published packages and the Stripe SDK against a local simulator written from Stripe's documentation, never against Stripe itself. An explicit `provider_reference` given to `reconcile()` is still taken as it is: the governor never gives one. A provider written on the model of `StripeProvider` needs the same corrections.
+
+### Upgrading from 5.7.7
+
+Nothing has to change in the calling code. Two results can differ: `reconcile_unknown()` can leave `UNKNOWN` an operation that 5.7.7 would have settled with another payment, and a very large integer given as a measure now raises `InvalidArgumentError` instead of `OverflowError`. From 5.7.6, read “Upgrading from 5.7.6” below.
+
+### Fixed
+
+- **A slow budget backend no longer delays an emergency quarantine.** When a re-adjudication took a reservation and the operation could not leave its `HOLD`, the reservation was given back while the quarantine locks were held. It is now given back after they are released.
+- **A measure no float can hold is refused as `INVALID_ARGUMENT`.** `10**400` made `adjudicate()` and `resolve_hold()` raise `OverflowError` instead of the documented `InvalidArgumentError`, and left no trace in the ledger. Nothing was registered or reserved before either.
+- `StripeProvider` told users to install `tenir-governance[stripe]`, an extra that does not exist. The package to install is `stripe`.
+- The 5.7.7 entry below gave one reason for an `option_space` that is absent or not finite; there are two. `demo.py` asked for 5.5.0, which cannot run it.
+
+### Packaging
+
+- **The source distribution now carries the files the test suite reads.** The published 5.7.6 and 5.7.7 source distributions had the tests without `docs/agentic-governance-guide.md`, which one of them reads, so one test failed there with nothing wrong in the code. A `MANIFEST.in` now adds the guide, this changelog and `CITATION.cff`.
+
+### Documentation
+
+- The corrections already merged on `main` since 5.7.7 are included: the release is described as published, every document is classified in [`docs/README.md`](docs/README.md), and `tenir-gov-scope.md` no longer presents REG-ARCH, which is not ratified, as normative.
+- `SECURITY.md` states that development Raft listens on every interface of the machine, whatever address is configured, in every published version since 5.6.0. This release does not change it (FM-20).
+
+### Limits found while preparing this release, not changed
+
+- `StripeProvider` sends neither a customer nor a payment method, and no run against Stripe itself is recorded. Its `timeout_seconds` has no effect: the SDK does not read it and applies its own timeout, 80 seconds by default.
+- `DualKernelGovernor(budget_coordinator=...)` is accepted and never used. The argument that makes a durable backend hold the budget is `consensus_backend`.
+- `TenirKernel`, when called directly, still raises `OverflowError` on a very large integer.
+
+### Tests
+
+- 36 new cases: 8 in `tests/test_provider.py`, 2 in `tests/test_hold_readjudication_compensation.py`, 26 in `tests/test_declared_domain_rejection.py`. All 36 fail on the 5.7.7 code. The number of tests that pass belongs to a run: it is in the release run of the tag, not here.
 
 ## [5.7.7] — 2026-12-16 — Single-host technical release with bounded guarantees, not REG-qualified
 

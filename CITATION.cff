@@ -12,24 +12,23 @@ abstract: >
   Neuro-symbolic intent validation, graph-based policy evaluation and
   Merkle structures with inclusion proofs belong to the R5 server in the
   repository, which is not part of the published distribution.
-  5.7.7 is released under the tag v5.7.7 and distributed on PyPI; it has no
+  5.7.8 is released under the tag v5.7.8 and distributed on PyPI; it has no
   Zenodo archive of its own, so no version DOI, and the DOI below identifies
   the version series, not this release. Cite the tag, or the exact commit
-  measured. The 5.7.7 source line
-  builds on the published 5.7.6 release, continuing the
+  measured. 5.7.8 is 5.7.7 with a security defect of StripeProvider corrected.
+  The 5.7.7 source line builds on the published 5.7.6 release, continuing the
   fail-closed hardening of the single-host pilot line: the composition client
   requires a declared τ_K, an absent mandatory measure holds unless a
   conclusive veto governs, and the governor checks each measurement against
-  its declared domain. Very large integers may raise OverflowError during
-  validation. In the decision ledger, appending and verifying run under one
+  its declared domain. In the decision ledger, appending and verifying run under one
   lock; its public entries list is not protected, so a direct write to that
   list still forks the chain. The ledger is verified in full by default
   under the quarantine gate before each governor dispatch claim in this process.
   Raft remains restricted to development/test loopback nodes while FM-20 is
   open.
-# 5.7.7 is published on PyPI under the tag v5.7.7; it has no Zenodo archive,
+# 5.7.8 is published on PyPI under the tag v5.7.8; it has no Zenodo archive,
 # so no version DOI of its own.
-version: "5.7.7"
+version: "5.7.8"
 license: Apache-2.0
 repository-code: "https://github.com/skiredj-prog/tenir_governance"
 doi: 10.5281/zenodo.21264802
