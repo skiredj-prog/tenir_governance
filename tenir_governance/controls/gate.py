@@ -687,6 +687,10 @@ class ControlGate:
         its contract returns to SHADOW (PA-10). Without a review date, every evaluation says that none was given. Such
         an act enforces from the moment it is in the register: it states no other date. Both dates are compared
         with the deployment's clock at each evaluation.
+
+        ``register_sha256`` is the digest of the three as given (``act_sha256`` of an object with those three
+        keys), empty without a register. Signed receipts cover it, so that an act rewritten later, even the
+        admission act of a property that is only observed, no longer matches them.
         """
         register = dict(admission_register or {})
         ends, reviews = dict(act_ends or {}), dict(act_reviews or {})
@@ -731,6 +735,8 @@ class ControlGate:
                 "who may switch a control to ENFORCE is an owner decision",
             )
         self.contracts = tuple(sorted(contracts, key=lambda c: c.control_id))
+        self.register_sha256 = "" if admission_register is None else act_sha256(
+            {"admission_register": register, "act_ends": ends, "act_reviews": reviews})
         self.enforce_unadmitted = bool(enforce_unadmitted)
         self.demoted = {c.control_id: c.demoted for c in self.contracts if c.demoted}
 

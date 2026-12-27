@@ -74,6 +74,21 @@ def test_the_act_that_blocks_its_end_or_why_it_no_longer_blocks_are_in_the_rules
     assert withdrawn["demoted"] == f"act {act['act_id']} is not in the register of acts in force"
 
 
+def test_an_act_rewritten_in_the_register_is_another_policy_even_for_a_control_that_only_observes(tmp_path):
+    observed = gate(tmp_path, "flag_by_payload", mode="SHADOW").contracts
+    register = {"ACT-1": "a" * 64}
+
+    def named(**given):
+        return json.loads(governor(ControlGate(observed, **given)).policy_document())["admission_register_sha256"]
+
+    text = json.dumps({"act_ends": {}, "act_reviews": {}, "admission_register": register}, sort_keys=True, separators=(",", ":"))
+    assert named(admission_register=register) == sha(text)
+    others = [named(), named(admission_register={}), named(admission_register={"ACT-1": "b" * 64}),
+              named(admission_register=register, act_ends={"ACT-1": "2027-03-24T00:00:00Z"}),
+              named(admission_register=register, act_reviews={"ACT-1": "2027-02-22T00:00:00Z"})]
+    assert others[0] == "" and len({sha(text), *others}) == 6
+
+
 def test_without_a_gate_the_policy_digest_is_that_of_the_composition_policy(paid):
     gov, journal, _ = paid
     text = json.dumps(asdict(gov.policy), sort_keys=True, separators=(",", ":"), default=str)

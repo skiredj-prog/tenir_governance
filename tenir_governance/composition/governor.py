@@ -1364,13 +1364,15 @@ class DualKernelGovernor:
         """The rules this governor decides with, as the JSON text whose SHA-256 a receipt carries.
 
         The composition policy and, with a control gate, every contract in it by
-        digest. The receipt of an admission therefore names the exact controls
-        that were asked, although none of them objected. Keep this text with the
-        public keys: a verifier needs it to read ``policy_sha256``.
+        digest and the digest of the register of acts it was given. The receipt of
+        an admission therefore names the exact controls that were asked, although
+        none of them objected. Keep this text with the public keys: a verifier
+        needs it to read ``policy_sha256``.
         """
         policy: dict[str, Any] = asdict(self.policy)
         if self.control_gate is not None:
-            policy = {"composition_policy": policy, "control_gate": self.control_gate.rules()}
+            policy = {"composition_policy": policy, "control_gate": self.control_gate.rules(),
+                      "admission_register_sha256": self.control_gate.register_sha256}
         return json.dumps(policy, sort_keys=True, separators=(",", ":"), default=str)
 
     def _receipt_body(self, record: OperationRecord, decision: str, reason_codes: list[str], *,
