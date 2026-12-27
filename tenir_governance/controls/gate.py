@@ -11,7 +11,8 @@ from the frozen plan, 0.3-projet derives from it):
 
 1. the control file the Studio wrote (marker ``reg-translation-studio/controles``,
    version 3 under 0.2-projet; version 3 or 4, matching the contract's
-   ``invocation.kind``, under 0.3-projet), byte for byte, never rewritten;
+   ``invocation.kind``, under 0.3-projet and 0.4-projet; 3 to 6 under
+   0.5-projet, 5 and 6 in SHADOW only), byte for byte, never rewritten;
 2. a gate contract that designates, in that file, the observation control to
    evaluate, the stage (PRE_ADMISSION or PRE_DISPATCH), the mode (SHADOW or
    ENFORCE), fixed arguments, a maximum duration, and the SHA-256 of the file,
@@ -93,7 +94,7 @@ CONTRACT_SCHEMAS = {
     "0.2-projet": ("contrat-porte-0.2-projet.schema.json", (3,)),
     "0.3-projet": ("contrat-porte-0.3-projet.schema.json", (3, 4)),
     "0.4-projet": ("contrat-porte-0.4-projet.schema.json", (3, 4)),
-    "0.5-projet": ("contrat-porte-0.5-projet.schema.json", (3, 4)),
+    "0.5-projet": ("contrat-porte-0.5-projet.schema.json", (3, 4, 5, 6)),
 }
 # 0.4-projet adds the ENFORCE act (REG-ARCH admission policy, PA-10): an
 # ENFORCE contract carries the act of the admission authority, and
@@ -103,6 +104,11 @@ CONTRACT_SCHEMAS = {
 # effective, review and end dates (PA-10) and the cost of refusing (PA-13); the contract says whether
 # a mandated person may approve an operation the control holds (PA-12, see approval.py).
 ACT_FORMAT = "reg-arch/acte-enforce/0.2-projet"
+# SPEC 5 and 6 (Translation Studio v9 and v10) read business events the runtime does not record; at
+# the gate they see nothing. 0.5-projet reads them in SHADOW only and refuses ENFORCE at load
+# (SHADOW_ONLY). Provisional: the SPEC version stands in for the real criterion, the nature of the
+# rule (obligation, recommendation, faculty). ``observation`` runs them on the whole journal.
+SHADOW_ONLY_SPECS = (5, 6)
 LONGEST_ACT_DAYS = 90  # PA-10, for the acts that do not name their policy's; the 0.5 schema has the same maximum
 CANDIDATE_ADMISSION = {"status": "CANDIDAT_NON_ADMIS", "admitted_by": None,
                        "evidence_level": "NON_ETABLI", "enforce_act": None}
@@ -465,6 +471,9 @@ class GateContract:
         version = contract.get("contract_version") if isinstance(contract, dict) else None
         if version not in CONTRACT_SCHEMAS:
             raise ContractError("CONTRACT_SCHEMA", f"/contract_version: {version!r} is not one of {sorted(CONTRACT_SCHEMAS)}")
+        declared_spec = contract["source"].get("studio_spec_version") if isinstance(contract.get("source"), dict) else None
+        if declared_spec in SHADOW_ONLY_SPECS and declared_spec in CONTRACT_SCHEMAS[version][1] and contract.get("mode") == ENFORCE:  # before the schema, for a code of its own
+            raise ContractError("SHADOW_ONLY", f"a SPEC {declared_spec} control file is read in SHADOW only (provisional limit)")
         errors = sorted(Draft202012Validator(contract_schema(version)).iter_errors(contract),
                         key=lambda e: [str(p) for p in e.absolute_path])
         if errors:
@@ -557,10 +566,8 @@ class GateContract:
             review_due=self.review_due, **fields,
         )
 
-    def evaluate(self, view_bytes: bytes, candidate_key: str) -> GateEvaluation:
-        """Run the control on one gate view; the outcome for ``candidate_key``. Never raises."""
-        view_sha256 = _sha256(view_bytes)
-        started = time.monotonic()
+    def run(self, view_bytes: bytes) -> tuple[subprocess.CompletedProcess | None, str, str]:
+        """The verified control bytes on one journal, in a separate process: (process, error, detail). Never raises."""
         try:
             with tempfile.TemporaryDirectory(prefix="tenir-control-") as workdir:
                 code_path = os.path.join(workdir, "control.py")
@@ -570,20 +577,53 @@ class GateContract:
                 with open(view_path, "wb") as stream:
                     stream.write(view_bytes)
                 try:
-                    proc = subprocess.run(
+                    return subprocess.run(
                         [sys.executable, "-I", "-S", "-B", code_path, view_path, *self.args],
                         cwd=workdir, env=_minimal_environment(), stdin=subprocess.DEVNULL,
                         capture_output=True, timeout=self.max_duration_ms / 1000.0,
-                    )
+                    ), "", ""
                 except subprocess.TimeoutExpired:
-                    return self._evaluation(HOLD, error="TIMEOUT", view_sha256=view_sha256,
-                                            detail=f"no report within {self.max_duration_ms} ms",
-                                            duration_ms=int((time.monotonic() - started) * 1000))
+                    return None, "TIMEOUT", f"no report within {self.max_duration_ms} ms"
         except Exception as exc:  # launching failed: fail closed
-            return self._evaluation(HOLD, error="LAUNCH_FAILED", detail=type(exc).__name__,
-                                    view_sha256=view_sha256,
-                                    duration_ms=int((time.monotonic() - started) * 1000))
+            return None, "LAUNCH_FAILED", type(exc).__name__
+
+    def read_control(self, returncode: int, stdout: bytes) -> tuple[dict | None, str, str, str | None]:
+        """The designated control in a report: (control, error, detail, verdict); the control is None on an error."""
+        try:
+            report = json.loads(stdout.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None, "REPORT_UNREADABLE", f"exit code {returncode}, output is not a JSON report", None
+        if not isinstance(report, dict) or report.get("format") != REPORT_FORMAT or report.get("format_version") != REPORT_VERSION:
+            return None, "REPORT_FORMAT", "not a reg-translation-studio/essai version 2 report", None
+        if report.get("profile_id") != self.profile_id or report.get("status") != "CANDIDAT_NON_ADMIS":
+            return None, "REPORT_IDENTITY", "the report's profile or status differs from the contract's", None
+        overall = report.get("verdict")
+        if not isinstance(overall, str) or EXIT_BY_VERDICT.get(overall, 2) != returncode:
+            return None, "EXIT_MISMATCH", f"exit code {returncode} does not match verdict {overall!r}", None
+        controls = report.get("controls") if isinstance(report.get("controls"), list) else []
+        named = [c for c in controls if isinstance(c, dict) and c.get("id") == self.observation_control]
+        if len(named) != 1:
+            return None, "REPORT_FORMAT", f"{self.observation_control} is not exactly once in the report", None
+        control = named[0]
+        verdict = control.get("verdict")
+        if control.get("fidelity") != "PARTIELLE":
+            return None, "REPORT_FORMAT", "the designated control is not PARTIELLE in the report", verdict
+        if verdict not in READ_VERDICTS:
+            return None, "CONTROL_VERDICT", f"verdict {verdict!r}: the control did not read the view", verdict
+        for kind in ("failing", "unreadable", "to_review"):
+            lines = control.get(kind)
+            if not isinstance(lines, list) or not all(isinstance(l, dict) for l in lines):
+                return None, "REPORT_FORMAT", f"{kind} is not a list of lines", verdict
+        return control, "", "", verdict
+
+    def evaluate(self, view_bytes: bytes, candidate_key: str) -> GateEvaluation:
+        """Run the control on one gate view; the outcome for ``candidate_key``. Never raises."""
+        view_sha256 = _sha256(view_bytes)
+        started = time.monotonic()
+        proc, error, detail = self.run(view_bytes)
         duration_ms = int((time.monotonic() - started) * 1000)
+        if proc is None:
+            return self._evaluation(HOLD, error=error, detail=detail, view_sha256=view_sha256, duration_ms=duration_ms)
         return self._read_report(proc.returncode, proc.stdout, candidate_key, view_sha256, duration_ms)
 
     def _read_report(self, returncode: int, stdout: bytes, key: str, view_sha256: str, duration_ms: int) -> GateEvaluation:
@@ -593,27 +633,9 @@ class GateContract:
         def refused(error: str, detail: str, verdict=None) -> GateEvaluation:
             return self._evaluation(HOLD, error=error, detail=detail, verdict=verdict, **common)
 
-        try:
-            report = json.loads(stdout.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return refused("REPORT_UNREADABLE", f"exit code {returncode}, output is not a JSON report")
-        if not isinstance(report, dict) or report.get("format") != REPORT_FORMAT or report.get("format_version") != REPORT_VERSION:
-            return refused("REPORT_FORMAT", "not a reg-translation-studio/essai version 2 report")
-        if report.get("profile_id") != self.profile_id or report.get("status") != "CANDIDAT_NON_ADMIS":
-            return refused("REPORT_IDENTITY", "the report's profile or status differs from the contract's")
-        overall = report.get("verdict")
-        if not isinstance(overall, str) or EXIT_BY_VERDICT.get(overall, 2) != returncode:
-            return refused("EXIT_MISMATCH", f"exit code {returncode} does not match verdict {overall!r}")
-        controls = report.get("controls") if isinstance(report.get("controls"), list) else []
-        named = [c for c in controls if isinstance(c, dict) and c.get("id") == self.observation_control]
-        if len(named) != 1:
-            return refused("REPORT_FORMAT", f"{self.observation_control} is not exactly once in the report")
-        control = named[0]
-        verdict = control.get("verdict")
-        if control.get("fidelity") != "PARTIELLE":
-            return refused("REPORT_FORMAT", "the designated control is not PARTIELLE in the report", verdict)
-        if verdict not in READ_VERDICTS:
-            return refused("CONTROL_VERDICT", f"verdict {verdict!r}: the control did not read the view", verdict)
+        control, error, detail, verdict = self.read_control(returncode, stdout)
+        if control is None:
+            return refused(error, detail, verdict)
         if verdict == "AUCUNE_OBSERVATION":
             # The control observed nothing in the view: the input it reads is missing. The contract
             # says on_missing_input = HOLD (const in every schema); before this, the gate read it
@@ -625,10 +647,7 @@ class GateContract:
             return refused("NOT_APPLICABLE", "the control answered SANS_OBJET: the gate does not read it as no objection", verdict)
         mine, others = [], 0
         for kind in ("failing", "unreadable", "to_review"):
-            lines = control.get(kind)
-            if not isinstance(lines, list) or not all(isinstance(l, dict) for l in lines):
-                return refused("REPORT_FORMAT", f"{kind} is not a list of lines", verdict)
-            for line in lines:
+            for line in control[kind]:
                 # A line that names no key (a missing event, NEVER_SEEN) cannot be put on another
                 # operation: it counts against the candidate (REG-ARCH, 2026-12-24).
                 if line.get("key") == key or line.get("key") in (None, ""):

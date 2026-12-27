@@ -90,9 +90,11 @@
         "studio_spec_version": {
           "enum": [
             3,
-            4
+            4,
+            5,
+            6
           ],
-          "description": "Version du SPEC du fichier de contrôle Studio : 3 (Studio v6/v7) ou 4 (Studio v8). Doit correspondre à invocation.kind."
+          "description": "Version du SPEC du fichier de contrôle Studio : 3 (Studio v6/v7), 4 (v8), 5 (v9) ou 6 (v10). Doit correspondre à invocation.kind. Les versions 5 et 6 ne se lisent qu'en SHADOW : limite provisoire, le vrai critère est la nature de la règle (obligation, recommandation, faculté)."
         }
       }
     },
@@ -124,9 +126,11 @@
         "kind": {
           "enum": [
             "STUDIO_CONTROL_FILE_V3",
-            "STUDIO_CONTROL_FILE_V4"
+            "STUDIO_CONTROL_FILE_V4",
+            "STUDIO_CONTROL_FILE_V5",
+            "STUDIO_CONTROL_FILE_V6"
           ],
-          "description": "Fichier Python produit par le Studio (marqueur reg-translation-studio/controles, version 3 ou 4), lancé avec un seul chemin de journal et les arguments fixes ; il écrit un constat reg-translation-studio/essai version 2 sur sa sortie standard."
+          "description": "Fichier Python produit par le Studio (marqueur reg-translation-studio/controles, version 3, 4, 5 ou 6), lancé avec un seul chemin de journal et les arguments fixes ; il écrit un constat reg-translation-studio/essai version 2 sur sa sortie standard."
         },
         "args": {
           "type": "array",
@@ -433,6 +437,60 @@
                 "const": "STUDIO_CONTROL_FILE_V4"
               }
             }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "properties": {
+              "studio_spec_version": {
+                "const": 5
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "invocation": {
+            "properties": {
+              "kind": {
+                "const": "STUDIO_CONTROL_FILE_V5"
+              }
+            }
+          },
+          "mode": {
+            "const": "SHADOW"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source": {
+            "properties": {
+              "studio_spec_version": {
+                "const": 6
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "invocation": {
+            "properties": {
+              "kind": {
+                "const": "STUDIO_CONTROL_FILE_V6"
+              }
+            }
+          },
+          "mode": {
+            "const": "SHADOW"
           }
         }
       }
