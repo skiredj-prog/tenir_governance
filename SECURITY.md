@@ -1,28 +1,32 @@
 # Security Policy
 
+> This copy belongs to 5.7.6.1. The current policy, with every supported version, is
+> [on `main`](https://github.com/skiredj-prog/tenir_governance/blob/main/SECURITY.md).
+
 ## Supported Versions
 
 | Version / Line                         | Supported | Notes |
 |----------------------------------------|-----------|-------|
-| 5.7.0 (published 2026-10-24) | Conditional | Single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. No C3 multi-host or external exactly-once guarantee. |
-| 5.6.1 (published)                      | ✅        | Released 2026-10-20; Raft limited to declared development/test environments and loopback. |
+| 5.7.6.1 (tag `v5.7.6.1`) | Conditional | 5.7.6 with the `StripeProvider` correction alone (see the [changelog](CHANGELOG.md)). Single-host only, with verified production manifest and durable registry. Raft for development and test only; FM-20 open. |
+| 5.7.6 and 5.7.0 | ❌ | Contain the `StripeProvider` defect. 5.7.0: single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. No C3 multi-host or external exactly-once guarantee. |
+| 5.6.1 (published)                      | ⚠️ Limited | Contains the `StripeProvider` defect, with no corrected release in this line. Released 2026-10-20; Raft limited to declared development/test environments and loopback. |
 | 5.6.0 (published GitHub release)       | ⚠️ Limited | Experimental PySyncObj transport; FM-20 open; not approved for production or physical multi-host. |
-| 5.5.x (Agentic Governance Profile)     | ✅        | Prior published line; single-host operational guarantees only. |
-| 5.4.x (Agentic Governance Profile)     | ✅        | Prior supported release line, including HOLD lifecycle and post-execution assessment. |
-| 5.3.x (Agentic Governance Profile)     | ✅        | Supported prior line. Includes two-kernel composition, DurableOperationRegistry, and schema 1.2 conformance; it does not include the v5.4.x assessment layer. |
+| 5.5.x (Agentic Governance Profile)     | ⚠️ Limited | The same defect. Prior published line; single-host operational guarantees only. |
+| 5.4.x (Agentic Governance Profile)     | ⚠️ Limited | The same defect. Prior release line, including HOLD lifecycle and post-execution assessment. |
+| 5.3.x (Agentic Governance Profile)     | ⚠️ Limited | The same defect, from 5.3.1. Prior line. Includes two-kernel composition, DurableOperationRegistry, and schema 1.2 conformance; it does not include the v5.4.x assessment layer. |
 | 5.2.x (TENIR 2.0 kernel + R5 hardening)| ✅        | Still supported. |
 | 5.1.x / 5.0.x (IRON OMEGA R5)          | ⚠️ Limited | Security fixes only; migrate to 5.2+ recommended. |
 | Pre-R5 / 4.x and earlier               | ❌        | No longer supported. |
 
 Only the latest patch release within a supported minor line receives security updates.
 
-The following commands install the published v5.7.0 distribution. Installation does not imply production suitability; configure the required manifest, durable store, security controls and environment independently:
+The following commands install the published 5.7.6.1 distribution. Installation does not imply production suitability; configure the required manifest, durable store, security controls and environment independently:
 
 ```bash
-pip install "tenir-governance==5.7.0"
+pip install "tenir-governance==5.7.6.1"
 # or with extras
-pip install "tenir-governance[api]==5.7.0"
-pip install "tenir-governance[r5]==5.7.0"
+pip install "tenir-governance[api]==5.7.6.1"
+pip install "tenir-governance[r5]==5.7.6.1"
 ```
 
 ### FM-20: Raft execution boundary (v5.6.1 and v5.7.0)

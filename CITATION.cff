@@ -10,12 +10,13 @@ abstract: >
   deterministic admissibility computation (S = K / (P × V + ε)), and
   cryptographically verifiable Merkle-based audit logging to provide
   model-independent governance for AI-enabled operational systems.
-  The 5.7.6 release builds on the published 5.7.0 release (the 5.7.5
+  5.7.6.1 is 5.7.6 with a security defect of StripeProvider corrected; it has
+  no Zenodo archive of its own. The 5.7.6 release builds on the published 5.7.0 release (the 5.7.5
   candidate was merged but not published), adding fail-closed hardening
   for the single-host pilot line: authenticated non-execution attestations,
   enforced FLAG conditions and mandate re-validation at dispatch. Raft
   remains restricted to development/test loopback nodes while FM-20 is open.
-version: "5.7.6"
+version: "5.7.6.1"
 license: Apache-2.0
 repository-code: "https://github.com/skiredj-prog/tenir_governance"
 doi: 10.5281/zenodo.21264802

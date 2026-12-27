@@ -1,5 +1,31 @@
 # Changelog
 
+## [5.7.6.1] — Security fix for `StripeProvider`, nothing else changed from 5.7.6
+
+Tagged `v5.7.6.1`. The publication date is the one PyPI shows. This release is for deployments of 5.7.6 that cannot yet meet what 5.7.7 requires; everyone else should install the current release. It has the boundaries of 5.7.6: one host, one governor process, not REG-qualified. **No independent review of this release has been established.** The change was written and tested with AI assistance.
+
+### Security
+
+- **With `StripeProvider`, a lost operation could be settled by the payment of another one.** When the reply to a payment is lost, the operation stays `UNKNOWN`, and `reconcile_unknown()` looks for its payment in Stripe by the operation's idempotency key. Three ways led to a payment made for another operation:
+  1. the content of a payment was written over the runtime's own metadata, so a content that carried `tenir_idempotency_key` gave its payment the name of another operation;
+  2. Stripe compares without regard to case, so the payment of `Invoice-900` answered for `invoice-900`;
+  3. a double quote in an idempotency key changed the search itself, up to accepting any payment that succeeded.
+
+  If that other payment had succeeded, the lost operation became `CONFIRMED`. If it had not, the operation became `FAILED` and its budget was given back, even when its own payment had really been made, so it could be paid twice. The three ways exist in every published version from 5.3.1 to 5.7.7.
+
+  The runtime's metadata is now written last and cannot be replaced, quotes are escaped, and a payment settles an operation only if it carries exactly its key. When several payments carry it, or when the answer does not fit in one page, the operation stays `UNKNOWN` and `provider_error` names the payments, for a person to tell which one is right and to settle the operation: `confirm()`, or `fail()` with an authenticated attestation that it was not executed.
+- **Check the operations an earlier version left `UNKNOWN` before you reconcile them.** A payment made by an affected version keeps the name its content gave it, and this release cannot tell that name from a true one. Compare the amount and the date with the operation. Stripe's list of events, which goes back 30 days, also gives the key really used: `request.idempotency_key` of the payment's `payment_intent.created` event.
+- **If you cannot upgrade**, refuse or remove every entry of a payment's content whose name starts with `tenir_`, and accept only idempotency keys made of lower-case letters, digits and hyphens. This closes the three ways in any version.
+
+### Upgrading from 5.7.6
+
+Nothing has to change in the calling code. In production, the `release.version` of the deployment manifest must be `5.7.6.1`; the manifest schema now accepts a number in four parts.
+
+### Packaging
+
+- The package page is new and short. The one of 5.7.6 had errors that were corrected in 5.7.7.
+- As in 5.7.6, the source distribution lacks `docs/agentic-governance-guide.md`: `tests/test_guide_examples.py`, run from it, fails. 5.7.8 includes the file.
+
 ## [5.7.6] — 2026-11-20 — Single-host pilot line: the three 5.7.5 trust boundaries closed, #141 fixed
 
 Second release of the 5.7.5 single-host pilot line. 5.7.5 was merged on `main` (`42513bf`) and held there by its release decision: three of the limits its own "Scope, known limits and trust boundaries" states were judged blocking for a pilot (a proof of non-execution asserted by its caller, FLAG conditions declared but not enforced, no re-validation of the mandate before dispatch), and #141 held its qualification. No v5.7.5 tag and no PyPI publication were made; its entry below stays as the record of that unpublished candidate. 5.7.6 closes those four points on the same code line, with no other change of scope. FM-20 stays Open and multi-host stays disabled; remediation target 5.8.0, as announced in 5.7.0.
