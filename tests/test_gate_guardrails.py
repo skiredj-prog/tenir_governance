@@ -1067,3 +1067,45 @@ def test_the_register_counts_what_the_refusals_cost(tmp_path):                 #
         "still_waiting": 2, "amount_still_waiting": 200.0, "longest_wait_seconds": 7200, "no_given": 1,
         "records_not_accepted": 0, "announced": COST, "waiting": [
             {"idempotency_key": key, "since": iso(1), "amount": 100.0} for key in ("refused", "waiting")]}}
+
+
+# --- The same payment under another key: a no is shown, it holds nothing more ----------------------
+
+def signals(d, key):
+    return [e.rationale for e in d.gov.ledger.entries if e.kernel == "approval" and e.decision == "SIGNAL" and e.idempotency_key == key]
+
+
+def test_whoever_is_asked_sees_the_no_given_under_another_key(tmp_path):
+    d, request = held(tmp_path)
+    assert request["refused_elsewhere"] == []
+    d.answer("k", no(request, d.clock.now))
+    d.admit("k2", BAD)
+    d.clock.later(minutes=1)
+    [other] = d.send("k2", BAD)["approval_requests"]
+    [seen] = other["refused_elsewhere"]
+    assert (seen["approval_id"], seen["motive"], seen["given_about"]) == ("NON-1", "le fournisseur conteste la facture", "k")
+    d.clock.later(minutes=1)
+    d.answer("k2", yes(other, d.clock.now))                                    # one yes, as before: nothing more is asked
+    assert d.send("k2", BAD)["dispatched"] is True and d.send("k", BAD)["dispatched"] is False
+    d.admit("k3", BAD)
+    [third] = d.send("k3", BAD)["approval_requests"]
+    assert [a["approval_id"] for a in third["refused_elsewhere"]] == ["NON-1"]  # the yes given to k2 is not a no
+
+
+@pytest.mark.parametrize("stage", ["PRE_ADMISSION", "PRE_DISPATCH"])
+def test_after_the_act_the_payment_leaves_and_the_ledger_signals_the_no(tmp_path, stage):
+    d, request = held(tmp_path) if stage == "PRE_DISPATCH" else held_at_admission(tmp_path)
+    d.answer("k", no(request, d.clock.now))
+    d.clock.later(days=100)
+    d.admit("k2", BAD)
+    assert d.send("k2", BAD)["dispatched"] is True
+    [told] = signals(d, "k2")
+    assert "under key k " in told and "le fournisseur conteste la facture" in told and signals(d, "k") == []
+
+
+def test_another_payment_is_not_signalled(tmp_path):
+    d, request = held(tmp_path)
+    d.answer("k", no(request, d.clock.now))
+    d.admit("k2", {**BAD, "invoice": "another"})
+    [other] = d.send("k2", {**BAD, "invoice": "another"})["approval_requests"]
+    assert other["refused_elsewhere"] == [] and signals(d, "k2") == []

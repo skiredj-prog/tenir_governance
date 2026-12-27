@@ -178,6 +178,18 @@ def references(record, hold: str) -> list[str]:
                      for n in range(1, len(said_no) + 1)]
 
 
+def said_no_to_the_same(record, records) -> list[dict]:
+    """The noes persons gave about the same operation (action, agent, target, amount, content) under other keys.
+
+    Shown to whoever is asked, and ledgered. They hold nothing: a no holds the operation it names.
+    """
+    mine = fingerprint(operation_of(record))
+    return [{**{name: no[name] for name in ("approval_id", "control_id", "approver", "motive", "decided_at", "record_sha256")},
+             "given_about": other.idempotency_key}
+            for other in records if other.idempotency_key != record.idempotency_key
+            for no in other.approval_answers if no["decision"] == "REFUSED" and no["operation_fingerprint"] == mine]
+
+
 def asked_as(record, reference: Any) -> ApprovalRequest | None:
     """The kept request that had this reference, now or before a no; None when the runtime never gave it."""
     return next((ApprovalRequest(**{**kept, "hold_ref": reference}) for kept in record.approval_requests

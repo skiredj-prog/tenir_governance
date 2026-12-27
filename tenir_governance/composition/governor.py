@@ -72,7 +72,8 @@ from ..runtime_clock import utc_isoformat
 from ..controls.gate import ControlGate, GateReport, PRE_ADMISSION, PRE_DISPATCH
 from ..controls.approval import (
     ApprovalRequest, ApprovalVerdict, ApprovalVerifier, answer_sha256, asked_as, fingerprint, lapsed, last_word,
-    open_holds, operation_of, overruled, readable, receipt as approval_receipt, request_for, runtime_refusal, shown,
+    open_holds, operation_of, overruled, readable, receipt as approval_receipt, request_for, runtime_refusal, said_no_to_the_same,
+    shown,
 )
 
 
@@ -3343,6 +3344,7 @@ class DualKernelGovernor:
         """
         if self.control_gate is None:
             return None
+        self._signal_refusals_elsewhere(candidate["idempotency_key"])
         report = self.control_gate.evaluate(stage, self, candidate)
         if report is None:
             return None
@@ -3353,6 +3355,23 @@ class DualKernelGovernor:
             )
         self._read_answers(report, candidate["idempotency_key"])
         return report
+
+    def _shown(self, asked: Mapping[str, Any], record: OperationRecord, stands: bool, refusal: str = "") -> dict:
+        return {**shown(asked, record, stands, refusal), "refused_elsewhere": said_no_to_the_same(record, self.registry.all_records())}
+
+    def _signal_refusals_elsewhere(self, key: str) -> None:
+        """Ledger, once each, the noes said about the same operation under another key. A signal: it holds nothing."""
+        record = self.registry.get(key)
+        noes = said_no_to_the_same(record, self.registry.all_records()) if record is not None else []
+        if not noes:
+            return
+        with self._answers_ledgered:
+            told = [e.rationale for e in self.ledger.entries if e.kernel == "approval" and e.idempotency_key == key]
+            for no in noes:
+                start = f"Signal, holds nothing: record {no['record_sha256']} refused the same operation under key {no['given_about']}"
+                if not any(text.startswith(start) for text in told):
+                    self._ledger_answer("SIGNAL", key, record, (
+                        f"{start} ({no['approver'][:300]}, decided at {no['decided_at']}). Motive: {no['motive'][:300]}."))
 
     def _read_answers(self, report: GateReport, key: str) -> None:
         """Let what persons answered decide the holds of this run, and make the requests still open (PA-12).
@@ -3379,7 +3398,7 @@ class DualKernelGovernor:
                 evaluation.lifted_by = answer["approval_id"]
                 report.lifted.append(answer)
             else:
-                report.requests.append(shown(request, record, True, refusal))
+                report.requests.append(self._shown(request, record, True, refusal))
         self.registry.record_approval_dialogue(key, asked=asked)
         held_now = {r["hold"] for r in asked}
         for request in record.approval_requests:  # a no stands until a yes lifts it, a yes as long as it holds
@@ -3389,7 +3408,7 @@ class DualKernelGovernor:
             if refusal:
                 said_no = any(a["hold"] == request["hold"] and a["decision"] == "REFUSED" for a in record.approval_answers)
                 report.refusals.append((request["control_id"], "a person said no" if said_no else "its yes no longer holds"))
-                report.requests.append(shown(request, record, self._request_stands(request, record), refusal))
+                report.requests.append(self._shown(request, record, self._request_stands(request, record), refusal))
 
     def _seen_alone(self, answer: Mapping[str, Any], record: OperationRecord, now: int) -> str:
         """Why this answer does not let the operation go, without asking the verifier; "" when nothing says so."""
@@ -3448,7 +3467,7 @@ class DualKernelGovernor:
             "control_id": request.control_id if request is not None else "",
             "counts": counting is not None and counting["record_sha256"] == answer_sha256(answer),
             "operation_state": record.state.value if record is not None else "not_found",
-            "request": None if request is None else shown(
+            "request": None if request is None else self._shown(
                 request.to_dict(), record, self._request_stands(request.to_dict(), record), refusal),
         }
 
@@ -3557,7 +3576,7 @@ class DualKernelGovernor:
     def _asked_again(self, record: OperationRecord, used_up: list[dict], refused: Mapping[str, str] | None = None) -> list[dict]:
         """The requests to answer again: those whose answer was refused, and those whose yes this attempt used up."""
         why = {**dict.fromkeys((a["hold"] for a in used_up), "APPROVAL_ALREADY_CONSUMED"), **(refused or {})}
-        return [shown(r, record, self._request_stands(r, record), why[r["hold"]]) for r in record.approval_requests if r["hold"] in why]
+        return [self._shown(r, record, self._request_stands(r, record), why[r["hold"]]) for r in record.approval_requests if r["hold"] in why]
 
     def _record_reconciliation_query(self, record: OperationRecord, recon, error) -> None:
         """X7 (5.8 development line): one ledger entry per provider query.
