@@ -17,6 +17,12 @@ receipt from which one signature was removed no longer verifies.
 A receipt proves that the holder of the key issued this decision. It does not
 prove that the measures were true, nor that the effect took place. The time is
 the runtime's own clock, not a trusted timestamp.
+
+A journal seal (``controls.journal.seal_journal``) is signed with the same keys
+and covers the exact bytes of an exported journal: whoever can rewrite a journal
+can hash its ledger chain again, but cannot sign it:
+
+    python -m tenir_governance.receipts seal.json keys.json --journal journal.json
 """
 from __future__ import annotations
 
@@ -49,6 +55,11 @@ _BODY_FIELDS = frozenset({
 })
 _DOMAIN = b"TENIR-GOV DECISION RECEIPT 1\x00"
 
+SEAL_FORMAT = "tenir-gov/journal-seal/1"
+_SEAL_FIELDS = frozenset({"format", "journal_sha256", "timestamp", "runtime_version", "signers"})
+# Another domain: a seal never verifies as a receipt, nor a receipt as a seal.
+_SEAL_DOMAIN = b"TENIR-GOV JOURNAL SEAL 1\x00"
+
 
 class ReceiptError(ValueError):
     """A receipt, a key or a signer that cannot be used."""
@@ -69,10 +80,10 @@ def _check_json(value: Any, path: str = "body") -> None:
     raise ReceiptError(f"{path} is not a string, an integer, a boolean, null, a list or an object")
 
 
-def _message(body: Mapping[str, Any]) -> bytes:
+def _message(body: Mapping[str, Any], domain: bytes = _DOMAIN) -> bytes:
     _check_json(dict(body))
     try:
-        return _DOMAIN + json.dumps(
+        return domain + json.dumps(
             dict(body), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
         ).encode("utf-8", errors="strict")
     except UnicodeError as exc:
@@ -128,12 +139,20 @@ class ReceiptSigner:
         return {key_id: {"alg": alg, "public_key": key.public_key().public_bytes_raw().hex()}
                 for alg, key_id, key in self._keys}
 
-    def sign(self, body: Mapping[str, Any]) -> dict[str, Any]:
+    def _sign(self, body: Mapping[str, Any], domain: bytes) -> dict[str, Any]:
         body = {**body, "signers": self.signers}
-        message = _message(body)
+        message = _message(body, domain)
         return {"body": body, "signatures": [
             {"alg": alg, "key_id": key_id, "signature": base64.b64encode(key.sign(message)).decode("ascii")}
             for alg, key_id, key in self._keys]}
+
+    def sign(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self._sign(body, _DOMAIN)
+
+    def seal(self, journal: bytes, *, timestamp: str, runtime_version: str) -> dict[str, Any]:
+        """Sign the SHA-256 of the exact bytes of a journal (called by ``controls.journal.seal_journal``)."""
+        return self._sign({"format": SEAL_FORMAT, "journal_sha256": sha256(journal).hexdigest(),
+                           "timestamp": timestamp, "runtime_version": runtime_version}, _SEAL_DOMAIN)
 
 
 @dataclass(frozen=True)
@@ -155,26 +174,20 @@ def _public_key(alg: str, raw: bytes) -> Any:
     raise ReceiptError(f"unknown algorithm {alg!r}")
 
 
-def verify_receipt(
-    receipt: Any, public_keys: Mapping[str, Mapping[str, str]], *, require: Iterable[str] = (ED25519,),
-) -> ReceiptCheck:
-    """Check a receipt against the keys the verifier trusts. Never raises on a malformed receipt.
+def _is_signed(document: Any, fields: frozenset[str], format_name: str) -> bool:
+    """A body with exactly these fields, in this format, and a list of signatures."""
+    return (isinstance(document, Mapping) and set(document) == {"body", "signatures"}
+            and isinstance(document["body"], dict) and set(document["body"]) == fields
+            and isinstance(document["signatures"], list) and document["body"]["format"] == format_name)
 
-    Every signature the body announces must be present and valid. ``require``
-    names the algorithms the verifier insists on: without ``"ml-dsa-65"`` in
-    it, a receipt signed with Ed25519 alone is accepted.
-    """
+
+def _verify_signatures(document: Mapping[str, Any], domain: bytes, public_keys: Mapping[str, Mapping[str, str]],
+                       require: Iterable[str]) -> ReceiptCheck:
     from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 
-    if not isinstance(receipt, Mapping) or set(receipt) != {"body", "signatures"}:
-        return ReceiptCheck(False, "MALFORMED")
-    body, signatures = receipt["body"], receipt["signatures"]
-    if not isinstance(body, dict) or set(body) != _BODY_FIELDS or not isinstance(signatures, list):
-        return ReceiptCheck(False, "MALFORMED")
-    if body["format"] != RECEIPT_FORMAT or RECEIPT_TYPES.get(str(body["disposition"])) != body["receipt_type"]:
-        return ReceiptCheck(False, "MALFORMED")
+    body, signatures = document["body"], document["signatures"]
     try:
-        message = _message(body)
+        message = _message(body, domain)
         announced = [(s["alg"], s["key_id"]) for s in body["signers"]]
         given = [(s["alg"], s["key_id"]) for s in signatures]
         if not announced or len(set(announced)) != len(announced) or announced != given:
@@ -197,16 +210,49 @@ def verify_receipt(
     return ReceiptCheck(True, "", algorithms)
 
 
+def verify_receipt(
+    receipt: Any, public_keys: Mapping[str, Mapping[str, str]], *, require: Iterable[str] = (ED25519,),
+) -> ReceiptCheck:
+    """Check a receipt against the keys the verifier trusts. Never raises on a malformed receipt.
+
+    Every signature the body announces must be present and valid. ``require``
+    names the algorithms the verifier insists on: without ``"ml-dsa-65"`` in
+    it, a receipt signed with Ed25519 alone is accepted.
+    """
+    if not _is_signed(receipt, _BODY_FIELDS, RECEIPT_FORMAT):
+        return ReceiptCheck(False, "MALFORMED")
+    if RECEIPT_TYPES.get(str(receipt["body"]["disposition"])) != receipt["body"]["receipt_type"]:
+        return ReceiptCheck(False, "MALFORMED")
+    return _verify_signatures(receipt, _DOMAIN, public_keys, require)
+
+
+def verify_journal_seal(
+    seal: Any, journal: bytes, public_keys: Mapping[str, Mapping[str, str]], *, require: Iterable[str] = (ED25519,),
+) -> ReceiptCheck:
+    """Check a seal and that it covers exactly these bytes. Never raises on a malformed seal.
+
+    ``JOURNAL_DIFFERS``: the signatures are valid, for another journal.
+    """
+    if not _is_signed(seal, _SEAL_FIELDS, SEAL_FORMAT):
+        return ReceiptCheck(False, "MALFORMED")
+    check = _verify_signatures(seal, _SEAL_DOMAIN, public_keys, require)
+    if check.valid and seal["body"]["journal_sha256"] != sha256(journal).hexdigest():
+        return ReceiptCheck(False, "JOURNAL_DIFFERS", check.algorithms)
+    return check
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="python -m tenir_governance.receipts",
-                                     description="Check a signed decision receipt.")
-    parser.add_argument("receipt", help="JSON file of one receipt")
+                                     description="Check a signed decision receipt, or the seal of a journal.")
+    parser.add_argument("receipt", help="JSON file of one receipt, or of one seal with --journal")
     parser.add_argument("keys", help='JSON file {key_id: {"alg": ..., "public_key": hex}}')
+    parser.add_argument("--journal", help="check a seal against the exact bytes of this journal file")
     parser.add_argument("--require", action="append", choices=(ED25519, ML_DSA_65),
                         help="algorithm that must be present (repeatable; default: ed25519)")
     args = parser.parse_args(argv)
+    journal = None
     try:
         with open(args.receipt, encoding="utf-8") as stream:
             receipt = json.load(stream)
@@ -214,21 +260,30 @@ def main(argv: list[str] | None = None) -> int:
             keys = json.load(stream)
         if not isinstance(keys, dict):
             raise ValueError("the key file is not a JSON object")
+        if args.journal is not None:
+            with open(args.journal, "rb") as stream:
+                journal = stream.read()
     except (OSError, ValueError) as exc:
         print(f"cannot read: {exc}", file=sys.stderr)
         return 2
-    check = verify_receipt(receipt, keys, require=args.require or (ED25519,))
+    require = args.require or (ED25519,)
+    check = (verify_receipt(receipt, keys, require=require) if journal is None
+             else verify_journal_seal(receipt, journal, keys, require=require))
     if not check.valid:
         print(f"REFUSED {check.refusal}")
         return 1
     body = receipt["body"]
+    if journal is not None:
+        print(f"VALID JOURNAL SEAL sha256={body['journal_sha256']} at={body['timestamp']} "
+              f"signatures={'+'.join(check.algorithms)}")
+        return 0
     print(f"VALID {body['receipt_type']} {body['disposition']} action={body['action_id']} "
           f"at={body['timestamp']} signatures={'+'.join(check.algorithms)}")
     return 0
 
 
 __all__ = ["ED25519", "ML_DSA_65", "RECEIPT_FORMAT", "RECEIPT_TYPES", "ReceiptCheck", "ReceiptError",
-           "ReceiptSigner", "receipt_sha256", "verify_receipt"]
+           "ReceiptSigner", "SEAL_FORMAT", "receipt_sha256", "verify_journal_seal", "verify_receipt"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

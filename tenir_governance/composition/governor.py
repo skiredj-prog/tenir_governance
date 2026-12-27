@@ -1360,11 +1360,23 @@ class DualKernelGovernor:
         versions = [getattr(policy, "version", None), getattr(getattr(policy, "geometry", None), "version", None)]
         return "+".join(str(v) for v in versions if v) or "UNDECLARED"
 
+    def policy_document(self) -> str:
+        """The rules this governor decides with, as the JSON text whose SHA-256 a receipt carries.
+
+        The composition policy and, with a control gate, every contract in it by
+        digest. The receipt of an admission therefore names the exact controls
+        that were asked, although none of them objected. Keep this text with the
+        public keys: a verifier needs it to read ``policy_sha256``.
+        """
+        policy: dict[str, Any] = asdict(self.policy)
+        if self.control_gate is not None:
+            policy = {"composition_policy": policy, "control_gate": self.control_gate.rules()}
+        return json.dumps(policy, sort_keys=True, separators=(",", ":"), default=str)
+
     def _receipt_body(self, record: OperationRecord, decision: str, reason_codes: list[str], *,
                       stage: str, rationale: str) -> dict[str, Any]:
         from .. import __version__
 
-        policy = json.dumps(asdict(self.policy), sort_keys=True, separators=(",", ":"), default=str)
         hold = None
         if decision == Decision.HOLD.value and record.hold_record is not None:
             view = hold_view(record)
@@ -1378,7 +1390,7 @@ class DualKernelGovernor:
             "disposition": decision, "reason_codes": list(reason_codes), "rationale": rationale,
             "timestamp": self._now_iso(), "runtime_version": __version__,
             "policy_version": str(self.policy.version),
-            "policy_sha256": sha256(policy.encode("utf-8")).hexdigest(),
+            "policy_sha256": sha256(self.policy_document().encode("utf-8")).hexdigest(),
             "threshold_version": self._threshold_version(),
             # The receipt carries no input measure, so nobody can recompute the
             # decision from it: evidence only (RFC-4 §4.4).

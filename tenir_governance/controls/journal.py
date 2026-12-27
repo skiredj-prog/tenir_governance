@@ -29,15 +29,19 @@ What the export does not contain, and says so:
   the two lists are the whole chain, which ``source.ledger_chains_valid``
   reports as verified or not.
 
-A journal is neither signed nor a proof. Nothing here decides anything.
+An exported journal carries no signature: ``source.signed`` is false.
+``seal_journal`` signs the exact bytes of one, apart from it, with the
+deployment's receipt keys. Nothing here decides anything.
 """
 from __future__ import annotations
 
 import copy
+import json
 import platform
 from dataclasses import asdict
 from typing import Any, Iterable
 
+from ..receipts import ReceiptError
 from ..runtime_clock import utc_isoformat, whole_second_utc
 
 FORMAT = "reg-translation-studio/journal"
@@ -144,3 +148,26 @@ def export_journal(
         "events": runtime_events(records, entries),
         "events_observed_until": whole_second_utc(utc_isoformat(governor.clock)),
     }
+
+
+def journal_bytes(journal: dict) -> bytes:
+    """The bytes of a journal to keep: their SHA-256 is the ``journal_sha256`` of a seal and of ``observe``."""
+    return json.dumps(journal, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def seal_journal(governor, journal: dict) -> dict:
+    """Sign ``journal_bytes(journal)`` with the governor's receipt keys, as a document of its own.
+
+    The ledger's hash chain shows an entry changed in place, not a chain cut at
+    its end or hashed again, and it does not cover the operations (amounts,
+    states) nor the provider's record. The seal covers every byte.
+    ``receipts.verify_journal_seal`` checks it without the runtime. It proves
+    what the holder of the keys exported and when by the runtime's clock, not
+    that the journal was complete or true.
+    """
+    from .. import __version__
+
+    if governor.receipt_signer is None:
+        raise ReceiptError("a journal is sealed with the governor's receipt_signer, and none is configured")
+    return governor.receipt_signer.seal(
+        journal_bytes(journal), timestamp=utc_isoformat(governor.clock), runtime_version=__version__)

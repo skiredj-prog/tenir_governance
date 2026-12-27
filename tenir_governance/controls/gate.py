@@ -737,6 +737,18 @@ class ControlGate:
     def at(self, stage: str) -> tuple[GateContract, ...]:
         return tuple(c for c in self.contracts if c.stage == stage)
 
+    def rules(self) -> list[dict[str, str]]:
+        """What this gate decides with, one entry per contract; every signed receipt covers it (``policy_sha256``).
+
+        ``mode`` and ``demoted`` are what the register gave when the gate was made. Whether an
+        act blocks at the time of a receipt also depends on its dates, which are here.
+        """
+        return [{
+            "control_id": c.control_id, "stage": c.stage, "mode": c.mode, "demoted": c.demoted,
+            "contract_sha256": c.contract_sha256, "code_sha256": c.code_sha256,
+            "act_id": c.enforce_act_id, "act_effective_at": c.act_effective_at, "act_ends": c.act_ends,
+        } for c in self.contracts]
+
     @staticmethod
     def as_of(c: GateContract, now: datetime) -> GateContract:
         """The contract as its act's dates make it at ``now``: SHADOW before the act takes effect and from its end on."""

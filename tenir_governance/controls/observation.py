@@ -28,12 +28,11 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 from datetime import datetime
 from typing import Any, Iterable
 
 from .gate import GateContract
-from .journal import FORMAT, FORMAT_VERSION, OUTCOME_QUERIED, OUTCOME_UNKNOWN
+from .journal import FORMAT, FORMAT_VERSION, OUTCOME_QUERIED, OUTCOME_UNKNOWN, journal_bytes as _bytes
 
 RESULT_FORMAT = "tenir-governance/observation"
 RESULT_VERSION = 1
@@ -46,10 +45,6 @@ _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 class BusinessEventError(ValueError):
     """A set of business events, or a journal, that the pass refuses to read."""
-
-
-def _bytes(value: Any) -> bytes:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 def _time(text: Any, name: str) -> datetime:
