@@ -126,10 +126,12 @@ class ScoringKernelAdapter:
         are not in this list: they are unknown measures, handled by rule A.
         A boolean or a non-number is not a value either."""
         low, high = cls.MEASURE_DOMAIN
+        # An integer is always finite, and math.isfinite() cannot read one that
+        # no float can hold: it is compared as it is.
         return [
             n for n, v in named.items()
             if v is not None and not isinstance(v, bool) and isinstance(v, (int, float))
-            and math.isfinite(v) and not (low <= v <= high)
+            and (isinstance(v, int) or math.isfinite(v)) and not (low <= v <= high)
         ]
 
     @classmethod
@@ -142,9 +144,19 @@ class ScoringKernelAdapter:
         return [n for n, v in named.items()
                 if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)))]
 
+    @staticmethod
+    def _shown(value: Any) -> str:
+        """A refused value as the refusal quotes it: an integer can have more
+        digits than Python agrees to print, and its first ones say enough."""
+        try:
+            text = repr(value)
+        except ValueError:
+            return f"a {type(value).__name__} with too many digits to print"
+        return text if len(text) <= 80 else f"{text[:77]}..."
+
     @classmethod
     def _malformed_reason(cls, named: dict[str, Any], names: list[str]) -> str:
-        values = "; ".join(f"{n}={named[n]!r} ({type(named[n]).__name__})" for n in names)
+        values = "; ".join(f"{n}={cls._shown(named[n])} ({type(named[n]).__name__})" for n in names)
         return (
             f"Measure(s) that are not numbers: {values}. Request refused explicitly; not a "
             "governance decision. A measure is a finite number in the kernel's declared "
@@ -154,7 +166,7 @@ class ScoringKernelAdapter:
     @classmethod
     def _out_of_domain_reason(cls, named: dict[str, Any], names: list[str]) -> str:
         low, high = cls.MEASURE_DOMAIN
-        values = "; ".join(f"{n}={named[n]!r}" for n in names)
+        values = "; ".join(f"{n}={cls._shown(named[n])}" for n in names)
         return (
             f"Measure(s) outside the kernel's declared domain [{low:g}, {high:g}]: {values}. "
             "Request refused explicitly; not a governance decision. The domain is "
