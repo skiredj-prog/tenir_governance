@@ -14,6 +14,7 @@ HOLD unless a conclusive veto governs. A boolean or a non-number is not a value
 of the axis and not an unknown either: refused explicitly as well (author's
 decision of 23 November 2026, 11:22 UTC).
 """
+from fractions import Fraction
 import math
 
 import pytest
@@ -26,6 +27,7 @@ from tenir_governance.composition.policy import CompositionPolicy
 from tenir_governance.membrane import MembraneState, TransitionMembrane
 from tenir_governance.objects import Agent, Passage, Resource
 from tenir_governance.operations import MockProvider, OperationState
+from tenir_governance.sdk import DualKernelCompositionClient
 from tenir_kernel.kernel import TenirKernel
 
 M = dict(irreversibility_materiality=0.0, pressure=0.2, velocity=0.2, capacity=0.9,
@@ -151,6 +153,45 @@ def test_governor_refuses_before_registration_and_reserves_nothing(axis, value):
     assert _entries(gov)[before:] == [("api", "INVALID_ARGUMENT")]
     assert "HARD_VETO" not in str(err.to_dict()) and "HOLD" not in str(err.to_dict())
     assert gov.verify_ledger()
+
+
+@pytest.mark.parametrize("axis", AXES)
+@pytest.mark.parametrize("value", [10 ** 400, -10 ** 400, 10 ** 5000], ids=["1e400", "-1e400", "1e5000"])
+def test_an_integer_no_float_can_hold_is_refused_like_any_other(axis, value):
+    """Until 5.7.8 math.isfinite() raised OverflowError here, and the refusal
+    left no trace. Past 4 300 digits Python does not print the integer either."""
+    gov, budget = _governor()
+    p = Passage(agent_id="alice", action_type="payment", amount=10.0)
+    with pytest.raises(InvalidArgumentError) as exc:
+        gov.adjudicate(p, **{**M, axis: value}, payload={"action_type": "payment"},
+                       resource_id="budget", amount=10.0)
+    assert exc.value.field == axis and "declared domain [0, 1]" in exc.value.reason
+    assert len(exc.value.reason) < 500, "the refusal does not copy the whole integer"
+    assert gov.registry.get(p.idempotency_key) is None and budget.reserved == 0.0
+    assert _entries(gov) == [("api", "INVALID_ARGUMENT")]
+
+
+def test_the_client_and_resolve_hold_refuse_it_too(tmp_path):
+    gov, _ = _governor()
+    p = Passage(agent_id="alice", action_type="payment", amount=10.0)
+    call = dict(payload={"action_type": "payment"}, resource_id="budget", amount=10.0)
+    gov.adjudicate(p, **{**M, "authority": None}, **call)
+    with pytest.raises(InvalidArgumentError):
+        gov.resolve_hold(p.idempotency_key, p, **{**M, "authority": 10 ** 400}, **call)
+    assert gov.registry.get(p.idempotency_key).state == OperationState.HOLD, "HOLD untouched"
+
+    client = DualKernelCompositionClient(
+        policy=CompositionPolicy(hold_tau_k_seconds=60.0, hold_tau_k_source="test"),
+        store_path=str(tmp_path / "operations.json"))
+    with pytest.raises(InvalidArgumentError):
+        client.adjudicate(Passage(agent_id="alice", action_type="read"), **{**M, "pressure": 10 ** 400})
+
+
+def test_a_value_python_cannot_print_is_still_refused_as_malformed():
+    adapter = ScoringKernelAdapter(TenirKernel())
+    with pytest.raises(InvalidArgumentError) as exc:
+        adapter.adjudicate(**{**M, "pressure": Fraction(10 ** 5000)})
+    assert exc.value.field == "pressure" and "(Fraction)" in exc.value.reason
 
 
 def test_governor_refusal_is_not_a_fail_closed_hold():

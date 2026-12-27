@@ -1,8 +1,8 @@
 # Documentation index
 
 This index classifies every document of this repository. The current release is
-**TENIR-Gov 5.7.7** (PyPI, 2026-12-16, tag `v5.7.7`). `main` carries the 5.8
-development line, which is not released.
+**TENIR-Gov 5.7.8** (PyPI, tag `v5.7.8`). `main` carries the 5.8 development
+line, which is not released.
 
 Four classes:
 
@@ -20,11 +20,11 @@ Four classes:
 | [Agentic governance guide](agentic-governance-guide.md) (FR) | Two-kernel composition, with examples run as tests |
 | [Security policy](../SECURITY.md) | Supported versions, reporting, FM-20, deployment rules |
 | [Changelog](../CHANGELOG.md) | Every release, newest first |
-| [5.7.7 release declaration](5.7.7-release-declaration.md) | Status of 5.7.7: what is released, what stays on hold |
-| [What 5.7.7 excludes](5.7.7-scope.md) | The three exclusions of the default governor |
+| [5.7.7 release declaration](5.7.7-release-declaration.md) | Status of 5.7.7: what is released, what stays on hold. 5.7.8 keeps the same status |
+| [What 5.7.7 excludes](5.7.7-scope.md) | The three exclusions of the default governor, the same in 5.7.8 |
 | [Caller contract: stale and contradictory measurements](caller-contract-stale-contradictory.md) | What the caller must do, since the runtime cannot detect it |
-| [Threat model v1](threat-model-v1.md) | Covered controls and open risks, with a note on 5.7.6 and 5.7.7 |
-| [Deployment boundaries](DEPLOYMENT_BOUNDARIES_V5.7.0.md) | Single-host boundaries and the production manifest, valid through 5.7.7 |
+| [Threat model v1](threat-model-v1.md) | Covered controls and open risks, with a note on the releases since 5.7.6 |
+| [Deployment boundaries](DEPLOYMENT_BOUNDARIES_V5.7.0.md) | Single-host boundaries and the production manifest, valid through 5.7.8 |
 | [Product identity](PRODUCT_IDENTITY.md) | Product name, release identity, who owns which claims |
 | [Contributing](../CONTRIBUTING.md) | How to contribute |
 | [Citation](../CITATION.cff) | How to cite the software |
@@ -35,7 +35,7 @@ Four classes:
 | --- | --- | --- |
 | [HOLD / TENIR-Gov identity lock](../DECISION_HOLD_TENIR_GOV_IDENTITY_LOCK.md) | 2026-11-10 | HOLD and TENIR-Gov are distinct names |
 | [HOLD capability migration](HOLD_MIGRATION.md) | 2026-11-10 | Inventory and migration contract; migration not complete |
-| [Scope declaration](../tenir-gov-scope.md) | 2026-12-24 | Scope of TENIR-Gov 5.7.7: informed by REG-ARCH, which is not normative for it |
+| [Scope declaration](../tenir-gov-scope.md) | 2026-12-24 | Scope of TENIR-Gov 5.7.8: informed by REG-ARCH, which is not normative for it |
 | [REG-ARCH note 5.1.1](../REG-ARCH_Note_2-Kernel.md) (FR) | 2026-12-14 | The two-kernel design is an implementation, not a REG-ARCH requirement |
 
 ## Historical
