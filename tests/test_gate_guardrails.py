@@ -883,7 +883,7 @@ def test_an_operation_nobody_can_approve_says_so(tmp_path, case):              #
     d.passage = lambda key: Passage(passage_id="p-" + key, idempotency_key=key, agent_id="agent", action_type="payment", amount=amount)
     d.gov.adjudicate(d.passage("k"), resource_id="budget", amount=amount, payload=BAD, **MEASURES)
     if amount == 100.0:
-        d.gov.registry.get("k").state_history.clear()                          # as written by 5.7.7 or earlier
+        d.gov.registry.get("k").state_history.clear()                          # as written by a 5.7 version or earlier
     request = d.send("k", BAD)["approval_requests"][0]
     assert request["allowed"] is False and ("hundredths" if amount == 10.005 else "since when") in request["why_not"]
     assert "new one" in request["ask"] and d.provider.executed == []
