@@ -128,10 +128,12 @@ class ScoringKernelAdapter:
         are not in this list: they are unknown measures, handled by rule A.
         A boolean or a non-number is not a value either."""
         low, high = cls.MEASURE_DOMAIN
+        # An integer is always finite, and math.isfinite() cannot read one that
+        # no float can hold: it is compared as it is.
         return [
             n for n, v in named.items()
             if v is not None and not isinstance(v, bool) and isinstance(v, (int, float))
-            and math.isfinite(v) and not (low <= v <= high)
+            and (isinstance(v, int) or math.isfinite(v)) and not (low <= v <= high)
         ]
 
     @classmethod
@@ -144,9 +146,19 @@ class ScoringKernelAdapter:
         return [n for n, v in named.items()
                 if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)))]
 
+    @staticmethod
+    def _shown(value: Any) -> str:
+        """A refused value as the refusal quotes it: an integer can have more
+        digits than Python agrees to print, and its first ones say enough."""
+        try:
+            text = repr(value)
+        except ValueError:
+            return f"a {type(value).__name__} with too many digits to print"
+        return text if len(text) <= 80 else f"{text[:77]}..."
+
     @classmethod
     def _malformed_reason(cls, named: dict[str, Any], names: list[str]) -> str:
-        values = "; ".join(f"{n}={named[n]!r} ({type(named[n]).__name__})" for n in names)
+        values = "; ".join(f"{n}={cls._shown(named[n])} ({type(named[n]).__name__})" for n in names)
         return (
             f"Measure(s) that are not numbers: {values}. Request refused explicitly; not a "
             "governance decision. A measure is a finite number in the kernel's declared "
@@ -156,7 +168,7 @@ class ScoringKernelAdapter:
     @classmethod
     def _out_of_domain_reason(cls, named: dict[str, Any], names: list[str]) -> str:
         low, high = cls.MEASURE_DOMAIN
-        values = "; ".join(f"{n}={named[n]!r}" for n in names)
+        values = "; ".join(f"{n}={cls._shown(named[n])}" for n in names)
         return (
             f"Measure(s) outside the kernel's declared domain [{low:g}, {high:g}]: {values}. "
             "Request refused explicitly; not a governance decision. The domain is "
@@ -4395,7 +4407,6 @@ class DualKernelGovernor:
                             rationale=composed_rationale, passage_id=passage.passage_id,
                             idempotency_key=idem_key,
                         )
-                        _compensate_reservation_taken_now(composed_rationale)
                     else:
                         success, _prev = self.registry.transition_to(
                             idem_key, OperationState.RESERVED,
@@ -4413,7 +4424,10 @@ class DualKernelGovernor:
                                 "Re-adjudication produced PASS/FLAG but RESERVED "
                                 "transition failed — staying in HOLD."
                             )
-                            _compensate_reservation_taken_now(composed_rationale)
+            if not hold_resolved:
+                # After the gate, as at admission: a slow budget backend must
+                # not delay the activation of an emergency quarantine.
+                _compensate_reservation_taken_now(composed_rationale)
         elif composed_decision == Decision.HARD_VETO.value:
             held_record = self.registry.get(idem_key)
             # Only release a reservation that this durable operation actually owns.

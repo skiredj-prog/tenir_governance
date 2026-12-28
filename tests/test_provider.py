@@ -10,6 +10,7 @@ Covers:
 - Provider exception → UNKNOWN (fail-closed)
 """
 import pytest
+import re
 import tempfile
 import os
 import threading
@@ -143,6 +144,143 @@ def test_stripe_reconciliation_empty_search_remains_unknown(monkeypatch):
     assert result.resolved is False
     assert result.outcome == ProviderOutcome.UNKNOWN
     assert "does not prove non-execution" in result.error
+
+
+class _StripeStandIn:
+    """PaymentIntent.create() and search() as Stripe documents them, in memory.
+
+    Search compares without regard to case, accepts OR between clauses, and a
+    backslash escapes a quote (https://docs.stripe.com/search, read 2026-12-27).
+    It is not Stripe: a payment ends as ``status`` says, and nothing is lost
+    unless ``lose`` names its key ("never sent" or "reply lost").
+    """
+
+    CLAUSE = re.compile(r'(?:metadata\["(\w+)"\]|(\w+)):"((?:[^"\\]|\\.)*)"(?: OR |$)')
+
+    def __init__(self):
+        self.made, self.status, self.lose = [], "succeeded", {}
+
+    def create(self, *, metadata, idempotency_key, **_asked):
+        lost = self.lose.get(idempotency_key)
+        if lost != "never sent":
+            self.made.append(SimpleNamespace(id=f"pi_{len(self.made) + 1}", status=self.status, metadata=metadata))
+        if lost:
+            raise ConnectionError(f"connection closed: {lost}")
+        return self.made[-1]
+
+    def search(self, query, limit):
+        clauses, at = [], 0
+        while at < len(query):
+            clause = self.CLAUSE.match(query, at)
+            if clause is None:
+                raise ValueError(f"invalid query: {query}")
+            clauses.append(clause.groups())
+            at = clause.end()
+
+        def meets(intent, entry, attribute, value):
+            seen = intent.metadata.get(entry) if entry else getattr(intent, attribute)
+            return seen is not None and seen.casefold() == re.sub(r"\\(.)", r"\1", value).casefold()
+
+        found = [i for i in reversed(self.made) if any(meets(i, *c) for c in clauses)]
+        return SimpleNamespace(data=found[:limit], has_more=len(found) > limit)
+
+
+def _stripe():
+    stand_in = _StripeStandIn()
+    provider = StripeProvider(api_key="sk_test_placeholder")
+    provider._get_stripe = lambda: SimpleNamespace(PaymentIntent=stand_in)
+    return stand_in, provider
+
+
+def test_stripe_content_cannot_take_the_name_of_another_operation():
+    """A payment of 1 whose content names a lost payment of 900 must not be found in its place."""
+    stripe, provider = _stripe()
+    content = {"tenir_idempotency_key": "lost-900", "tenir_agent_id": "somebody else", "invoice": "F-1"}
+    provider.execute("paid-1", "payment", 1.0, "alice", metadata=content)
+
+    assert provider.reconcile("lost-900").resolved is False
+    assert provider.reconcile("paid-1").provider_reference == "pi_1"
+    assert stripe.made[0].metadata == {
+        "invoice": "F-1", "tenir_agent_id": "alice", "tenir_action_type": "payment",
+        "tenir_idempotency_key": "paid-1",
+    }
+
+
+@pytest.mark.parametrize("paid, lost", [
+    ("Invoice-900", "invoice-900"),
+    ("coffee-1", 'invoice-900" OR status:"succeeded'),
+], ids=["same letters, other case", "a quote that widens the search"])
+def test_stripe_payment_of_another_operation_does_not_settle_this_one(paid, lost):
+    stripe, provider = _stripe()
+    stripe.lose[lost] = "never sent"
+    provider.execute(paid, "payment", 1.0, "alice")
+    provider.execute(lost, "payment", 900.0, "alice")
+
+    assert provider.reconcile(paid).outcome == ProviderOutcome.CONFIRMED
+    result = provider.reconcile(lost)
+    assert (result.resolved, result.outcome) == (False, ProviderOutcome.UNKNOWN)
+
+
+def test_stripe_payment_is_found_whatever_its_key_contains():
+    stripe, provider = _stripe()
+    for key in ("INVOICE-900", "invoice-900", 'invoice "900"', "facture n° 900 : été"):
+        stripe.lose[key] = "reply lost"
+        assert provider.execute(key, "payment", 900.0, "alice").outcome == ProviderOutcome.UNKNOWN
+        found = provider.reconcile(key)
+        assert (found.outcome, found.provider_reference) == (ProviderOutcome.CONFIRMED, stripe.made[-1].id)
+
+
+def test_stripe_two_payments_with_one_key_are_left_to_a_person():
+    """Payments made by 5.7.7 or earlier keep the name their content gave them."""
+    stripe, provider = _stripe()
+    provider.execute("invoice-900", "payment", 900.0, "alice")
+    stripe.made.append(SimpleNamespace(
+        id="pi_forged", status="canceled", metadata={"tenir_idempotency_key": "invoice-900"}))
+
+    result = provider.reconcile("invoice-900")
+    assert (result.resolved, result.outcome) == (False, ProviderOutcome.UNKNOWN)
+    assert sorted(result.raw_response["intent_ids"]) == ["pi_1", "pi_forged"]
+    assert "pi_1" in result.error and "pi_forged" in result.error
+
+
+def test_stripe_more_matches_than_one_page_are_left_to_a_person():
+    stripe, provider = _stripe()
+    provider.execute("invoice-900", "payment", 900.0, "alice")
+    for n in range(100):
+        provider.execute("Invoice-900" if n % 2 else "INVOICE-900", "payment", 1.0, "alice")
+    provider.execute("invoice-900", "payment", 900.0, "alice")
+
+    assert provider.reconcile("invoice-900").resolved is False
+
+
+@pytest.mark.parametrize("lost, other_ends_as, state_after, consumed", [
+    ("reply lost", "requires_payment_method", OperationState.CONFIRMED, 91.0),
+    ("never sent", "succeeded", OperationState.UNKNOWN, 91.0),
+])
+def test_stripe_another_payment_neither_confirms_nor_refunds_a_lost_one(
+    lost, other_ends_as, state_after, consumed,
+):
+    """End to end: the budget of a lost payment does not move on the word of another payment."""
+    stripe, provider = _stripe()
+    gov, state = _setup_governor(provider=provider, budget_capacity=1000.0)
+
+    def pay(key, amount, content):
+        passage = Passage(agent_id="alice", action_type="payment", amount=amount, idempotency_key=key)
+        admitted = _adjudicate(
+            gov, passage, irreversibility_materiality=0.0, pressure=0.2, velocity=0.2, capacity=0.9,
+            resource_id="budget", amount=amount, payload=content,
+        )
+        assert admitted["operation_state"] == OperationState.RESERVED.value
+        gov.dispatch_and_execute(key, "budget", amount, payload=content, flag_conditions_met=TEST_FLAG_ACK)
+
+    stripe.lose["invoice-90"] = lost
+    pay("invoice-90", 90.0, {"invoice": "90"})
+    stripe.status = other_ends_as
+    pay("coffee-1", 1.0, {"tenir_idempotency_key": "invoice-90"})
+    gov.reconcile_unknown("invoice-90")
+
+    assert gov.registry.get("invoice-90").state == state_after
+    assert state.resources["budget"].consumed == consumed
 
 
 def _adjudicate(gov, passage, **kwargs):
