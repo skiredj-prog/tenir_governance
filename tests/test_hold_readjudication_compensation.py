@@ -14,8 +14,12 @@ test on 38c198b:
   HOLD.
 
 Negative tests: each one asserts the refusal or the compensation, not a
-success. They exercise one process and the in-memory registry only.
+success. They exercise one process and the in-memory registry only, except the
+last one (5.7.8): a durable budget backend that is slow to release must not
+delay an emergency quarantine.
 """
+import threading
+
 import pytest
 
 from tenir_governance.composition import DualKernelGovernor, ScoringKernelAdapter
@@ -24,6 +28,8 @@ from tenir_governance.composition.policy import CompositionPolicy
 from tenir_governance.membrane import MembraneState, TransitionMembrane
 from tenir_governance.objects import Agent, Passage, Resource
 from tenir_governance.operations import MockProvider, OperationState
+from tenir_governance.operations.registry import DurableOperationRegistry
+from tenir_governance.operations.sqlite_backend import SQLiteConsensusBackend
 from tenir_kernel.kernel import TenirKernel
 
 CONDITIONS = ("ops supervision",)
@@ -32,13 +38,13 @@ M = dict(irreversibility_materiality=0.0, pressure=0.2, velocity=0.2, capacity=0
 PAYLOAD = {"action_type": "payment"}
 
 
-def _governor(capacity=100.0):
+def _governor(capacity=100.0, **kw):
     state = MembraneState()
     state.register_resource(Resource(resource_id="budget", capacity=capacity))
     state.register_agent(Agent(agent_id="alice", authority_score=0.9))
     gov = DualKernelGovernor(ScoringKernelAdapter(TenirKernel()), TransitionMembrane(state),
                              policy=CompositionPolicy(flag_conditions=CONDITIONS),
-                             provider=MockProvider())
+                             provider=MockProvider(), **kw)
     return gov, state.resources["budget"]
 
 
@@ -203,3 +209,56 @@ def test_a_quarantine_activated_during_scoring_releases_the_reservation(monkeypa
     assert r["hold_resolved"] is False
     assert r["budget_reserved"] is False
     assert budget.reserved == 0.0, "the reservation taken at re-adjudication was not released"
+
+
+@pytest.mark.parametrize("retained_because", ["quarantine during scoring", "RESERVED transition lost"])
+def test_a_slow_release_does_not_delay_an_emergency_quarantine(tmp_path, monkeypatch, retained_because):
+    """The budget backend is called outside the quarantine gate, here as at
+    admission: while release() waits, another worker locks the quarantine."""
+    backend = SQLiteConsensusBackend(str(tmp_path / "budget"))
+    backend.register_resource("budget", 100)
+    store = str(tmp_path / "operations.json")
+    gov, _ = _governor(registry=DurableOperationRegistry(store), consensus_backend=backend)
+    other, _ = _governor(registry=DurableOperationRegistry(store))
+    held = _held(gov, amount=10.0)
+
+    if retained_because == "quarantine during scoring":
+        real_reserve = gov._reserve_budget
+
+        def _reserve_then_lock(*a, **kw):
+            taken = real_reserve(*a, **kw)
+            gov.lock_quarantine(locked_by="lock-during-scoring")
+            return taken
+
+        monkeypatch.setattr(gov, "_reserve_budget", _reserve_then_lock)
+    else:
+        real = gov.registry.transition_to
+        monkeypatch.setattr(gov.registry, "transition_to", lambda key, target, *a, **kw: (
+            (False, None) if target == OperationState.RESERVED else real(key, target, *a, **kw)))
+
+    releasing, resume, locked = threading.Event(), threading.Event(), threading.Event()
+    real_release = backend.release
+
+    def _slow_release(reservation_id):
+        releasing.set()
+        assert resume.wait(10), "the test did not resume release()"
+        return real_release(reservation_id)
+
+    monkeypatch.setattr(backend, "release", _slow_release)
+    r = {}
+    worker = threading.Thread(target=lambda: r.update(_resolve(gov, held, amount=10.0)), daemon=True)
+    emergency = threading.Thread(
+        target=lambda: (other.lock_quarantine(locked_by="emergency"), locked.set()), daemon=True)
+    worker.start()
+    try:
+        assert releasing.wait(5), "the reservation taken at re-adjudication was not released"
+        emergency.start()
+        assert locked.wait(3), "the emergency quarantine waited for the budget backend"
+    finally:
+        resume.set()
+        worker.join(10)
+
+    assert r["composed_decision"] == Decision.HOLD.value, r
+    assert "reconciliation required" not in r["composed_rationale"]
+    assert r["budget_reserved"] is False
+    assert backend.get_state("budget").reserved == 0
