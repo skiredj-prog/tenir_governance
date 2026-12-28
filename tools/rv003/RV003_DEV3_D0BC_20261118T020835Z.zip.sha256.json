@@ -1,0 +1,20 @@
+{
+ "at": {
+  "monotonic_ns": 1352100944522,
+  "netns": "net:[4026532265]",
+  "pid": 1804,
+  "utc": "2026-11-18T02:24:22.591596+00:00",
+  "utc_ns": 1794968662591650954
+ },
+ "files_not_in_manifest": [],
+ "leak_scan": {
+  "files_scanned": 6999,
+  "private_keys_checked": 20
+ },
+ "manifest_entries": 7000,
+ "manifest_mismatches": [],
+ "status": "SEALED",
+ "zip": "/home/claude/dev3/b3_runs/RV003_DEV3_D0BC_20261118T020835Z.zip",
+ "zip_bytes": 9391984,
+ "zip_sha256": "08c05aabbe1014c5f0ce602f72c4b3b9301635e19a70bf5bbbdcccae428f2cd3"
+}
