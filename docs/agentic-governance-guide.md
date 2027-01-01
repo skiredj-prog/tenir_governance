@@ -1,6 +1,6 @@
-# Guide pratique — Composition deux-noyaux (v5.7.7)
+# Guide pratique — Composition deux-noyaux (v5.7.8)
 
-Ce guide décrit TENIR-Gov 5.7.7, publiée sur PyPI le 16 décembre 2026 (tag `v5.7.7`). Les mentions « depuis 5.7.x » situent l'apparition de chaque comportement ; 5.7.5 n'a jamais été publiée.
+Ce guide décrit TENIR-Gov 5.7.8 (tag `v5.7.8`). Rien de ce qu'il montre n'a changé depuis la 5.7.7, publiée sur PyPI le 16 décembre 2026. Les mentions « depuis 5.7.x » situent l'apparition de chaque comportement ; 5.7.5 n'a jamais été publiée.
 
 **Profil :** agentic-governance-profile-v1.0.0
 **Compliance :** profile-bound
@@ -13,7 +13,7 @@ Ce guide montre comment utiliser la composition deux-noyaux : le moniteur de ris
 ## 1. Installation
 
 ```bash
-pip install "tenir-governance[api]==5.7.7"
+pip install "tenir-governance[api]==5.7.8"
 # ou, depuis une copie du dépôt :
 pip install -e ".[api]"
 ```

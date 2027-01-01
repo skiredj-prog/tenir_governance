@@ -147,7 +147,7 @@ def request_for(contract, record, evaluation, at: int) -> ApprovalRequest:
     if operation["parameters"]["amount"] is None or held_at is None:
         says = {"allowed": False, "ask": "whoever requested this operation, for a new one",
                 "why": "its amount is not a whole number of hundredths, so no record can name it exactly" if held_at is not None
-                else "its record, written by 5.7.7 or earlier, does not say since when it waits"}
+                else "its record, written by a 5.7 version or earlier, does not say since when it waits"}
     found = {"outcome": evaluation.outcome, "error": evaluation.error or "",
              "lines": [dict(line) for line in evaluation.candidate_lines]}
     reference = hashlib.sha256(canonical([contract.control_id, contract.stage, contract.contract_sha256,
@@ -166,7 +166,7 @@ def _held_at(record) -> int | None:
     """Since when the operation waits: its HOLD, or its reservation when the gate refuses the dispatch."""
     if record.hold_record is not None and record.state.value in ("hold", "escalated"):
         at = record.hold_record.hold_start
-    else:  # a record written by 5.7.7 or earlier has no history
+    else:  # a record written by a 5.7 version or earlier has no history
         at = next((s["at"] for s in reversed(record.state_history) if s["state"] == record.state.value), "")
     return int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()) if at else None
 
@@ -176,6 +176,18 @@ def references(record, hold: str) -> list[str]:
     said_no = [a["record_sha256"] for a in record.approval_answers if a["hold"] == hold and a["decision"] == "REFUSED"]
     return [hold] + [f"{hold}/{n}-{hashlib.sha256(canonical([hold, said_no[:n]])).hexdigest()[:32]}"
                      for n in range(1, len(said_no) + 1)]
+
+
+def said_no_to_the_same(record, records) -> list[dict]:
+    """The noes persons gave about the same operation (action, agent, target, amount, content) under other keys.
+
+    Shown to whoever is asked, and ledgered. They hold nothing: a no holds the operation it names.
+    """
+    mine = fingerprint(operation_of(record))
+    return [{**{name: no[name] for name in ("approval_id", "control_id", "approver", "motive", "decided_at", "record_sha256")},
+             "given_about": other.idempotency_key}
+            for other in records if other.idempotency_key != record.idempotency_key
+            for no in other.approval_answers if no["decision"] == "REFUSED" and no["operation_fingerprint"] == mine]
 
 
 def asked_as(record, reference: Any) -> ApprovalRequest | None:
