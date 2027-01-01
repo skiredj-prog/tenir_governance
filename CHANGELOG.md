@@ -14,6 +14,50 @@ FM-20 stays **Open**. The Raft backend still refuses production, staging, the mu
 
 **What this is not.** The replacement was written with AI assistance and reviewed by its authors only; it has not been reviewed independently, and it has not been exercised between distinct machines. Closing FM-20 still requires an independent review of the transport and of peer authentication, a fault campaign on distinct hosts, and an owner decision, recorded together in `FM20_CLOSURE`. Enabling Raft in production is a further, separate decision, and would also need a way to replace a lost member and to back up the replicated state, which this version does not provide. **A declared liveness limitation remains:** the consensus engine has no pre-vote extension, so a member that falls far behind during a fault may fail to rejoin and, while timing out, make the leader step down repeatedly; the healthy majority keeps committing and no safety invariant is broken (the deterministic simulation shows this at seed 2262, documented under "Known limitations" in `docs/RAFT_PEER_PROTOCOL_V1.md`). Tests: `tests/test_raft_{codec,store,link,transport,engine,simulation,campaign}.py`, the deterministic simulation `tests/raft_simulation.py`, and the real-cluster campaign `tests/raft_campaign.py` (processes, or containers with `--containers`). No test result is quoted here, because a result is bound to the commit it was obtained on.
 
+### HOLD — an operation that waits says why, until when and who can end it
+
+**Added.**
+
+- **`hold` in the result of an operation that waits** (`tenir_governance/composition/hold_detail.py`, format `tenir-gov/hold/1`): every cause that holds at the same time, each with a stable code, the evidence it needs, what ends the wait and who can end it; and the deadline, `None` when the policy declares no τ_K. The causes are kept in the operation's record in the same write as the HOLD, follow each re-adjudication, and `resume_existing` returns them after a restart. A re-adjudication does not move the deadline.
+- **`HOLD` from the kernel alone** (`TenirKernel`, HTTP API, CLI, connectors): a missing geometry coordinate, or a required human verification not yet done, returns `HOLD` with `execution_disposition` `hold` in `ENFORCE` and the new value `allow_with_intended_hold` in shadow modes. The kernel keeps no state: this `hold` has no deadline.
+
+**This changes behaviour.**
+
+- **These kernel cases were `HARD_VETO`.** `execution_allowed` is unchanged (`False` in `ENFORCE`, `True` in shadow). Code that branches on `decision == "HARD_VETO"` instead of `execution_allowed` must also handle `HOLD`. A violation that holds whatever the missing coordinate is, a score at or below its floor, a breached tau or a collapse flag stays `HARD_VETO`. In `constraint_geometry`, a facet that could not be evaluated moves from `hard_violations` to `unevaluated_facets`; `feasible` stays `False`.
+- **A hard mission rule that raises an exception holds the operation instead of refusing it.** It is never admitted on an unevaluated rule. A rule evaluated and violated is still a `HARD_VETO`.
+- **An exhausted τ_K is recorded as an expiry, not as a veto.** The ledger entry is `HOLD_EXPIRED`, the result says `hold_outcome="EXPIRED"` and keeps `composed_decision="HOLD"` (both were `HARD_VETO`). The effect is the same: the attempt is closed `FAILED`, never dispatched, its reservation released. Code that recognises an expiry by `HARD_VETO` must read `hold_outcome` or `tau_k_expired`.
+
+**Limits.** `lifted_by` names a role and verifies nobody. An active quarantine still refuses a new operation, and an unregistered agent or resource is still a `HARD_VETO`. An object whose own posture is `HOLDING-FIRST`, or whose epistemic status is `invalid`, is still a kernel `HARD_VETO`. The schema 1.2 input is unchanged. Written with AI assistance, not reviewed independently.
+
+### Commit proof — one business operation, one effect, and what establishes it
+
+**Added.**
+
+- **A second attempt at the same operation waits for the first.** `adjudicate(..., operation_id=...)`, now also on `DualKernelCompositionClient`, names the business operation. Another idempotency key with the same `operation_id` is held while an earlier attempt is open, can be admitted once that attempt is closed without effect, and is refused (`HARD_VETO`) once it is `CONFIRMED`. It reserves no budget while it waits. The registry checks again under its own lock when the dispatch is claimed.
+- **Without an `operation_id`**, two attempts with the same action, resource, amount and non-empty payload may be the same operation: the second is held while the first is `UNKNOWN`, and is not dispatched while the first is being sent. Repeating an operation once the first is settled stays allowed. Two operations that are identical on purpose take two `operation_id`.
+- **What established a confirmed effect is kept with the operation**: `effect_evidence` (provider reference, source, channel, digest of the provider's raw answer, time), written in the same registry write as `CONFIRMED` and returned by `resume_existing`. The raw answer itself is not kept. The reference of an attempt still open is kept too (`provider_reference`) and passed to `provider.reconcile()`.
+- **`CompositionPolicy(admission_validity_seconds=...)`** bounds how long an admission allows a dispatch. Past it, dispatch refuses fail-closed, releases the reservation and closes the attempt, also after a restart. `None`, the default, keeps the 5.7.7 behaviour.
+
+**This changes behaviour.**
+
+- **`confirm(key)` without evidence no longer confirms.** It needs `provider_reference` and `source`; otherwise it returns `False`, a `DISPATCHING` operation moves to `UNKNOWN` and its budget is kept, as `fail()` already does without proof. Such evidence is recorded as `DECLARED`: the runtime did not observe it.
+- **Identical payloads sent at the same time** are no longer dispatched in parallel unless each names its own `operation_id`.
+
+**Limits.** Exactly-once still depends on the provider: an effect outside this registry, or an identity the caller words differently, is not seen. The expiry is checked when the dispatch is claimed, not when the provider acts. The search for another attempt reads every record of the registry. A provider that returns a reference must accept `reconcile(idempotency_key, provider_reference)`, as the protocol states. Written with AI assistance, not reviewed independently.
+
+### Signed decision receipts — one per disposition, checked without the runtime
+
+**Added.**
+
+- **`DualKernelGovernor(receipt_signer=ReceiptSigner({...}))`**, also on `DualKernelCompositionClient` (`tenir_governance/receipts.py`, extra `receipts`): every `PASS`, `FLAG`, `HOLD` and `HARD_VETO` returns a `decision_receipt` with the fields of RFC-4 §3.3 (`GRANT`, `CONDITIONAL`, `SUSPENSION`, `REFUSAL`), bound to the operation, its amount, the digest of its payload and the policy. Duplicate keys, expired holds and mandates withdrawn at dispatch get one too. Receipts are kept with the operation, each naming the previous one by digest.
+- **Two signatures.** Ed25519 always, and ML-DSA-65 (FIPS 204) when the deployment gives such a key. The signed body names both signers: a receipt from which one signature was removed is refused. `verify_receipt(..., require=("ed25519", "ml-dsa-65"))` insists on both.
+- **Independent check**: `python -m tenir_governance.receipts receipt.json keys.json` needs the receipt and the public keys (`ReceiptSigner.public_keys()`), not the runtime.
+- **With a signer, an admission dispatches only under its own valid receipt.** A signature that fails, a record without a receipt, or a record whose amount, payload or terms differ from the receipt refuses the dispatch; nothing is claimed. `issue_receipt(key)` makes a missing receipt and never replaces one.
+
+Without a signer nothing changes: no receipt, as in 5.7.7. The runtime generates no key and stores none.
+
+**Limits.** A receipt proves who issued a decision, not that the measures were true or that the effect took place; the effect's evidence is not signed. The time is the runtime's clock. The class is `R0`: the receipt does not carry the measures, so nobody can recompute the decision from it. A refused dispatch that leaves the operation reserved, a malformed request, and an escalated operation closed by a person or by its deadline get no receipt. Revoking and rotating receipt keys is left to the deployment. An admission signed under a key that the signer no longer holds is not dispatched: settle what is reserved before changing the key. A person's yes or no to a control is not in the receipt: a no received after an admission still stops the dispatch, whatever the receipt says. A receipt with both signatures takes about 6 KB in the registry, which rewrites its file at each transition. The ML-DSA implementation is the one of the `cryptography` package. Written with AI assistance, not reviewed independently.
+
 ### Control gate — every ENFORCE act ends, a mandated person can approve or refuse one held operation, an act states what refusing costs
 
 The control gate (`DualKernelGovernor(control_gate=…)`, `tenir_governance/controls/`) exists on the 5.8 development line only. Gate contract `0.5-projet` adds the three guard-rails of the REG-ARCH admission policy v0.4-projet (articles PA-10, PA-12 and PA-13), which the owner adopted for the pilot on 2026-12-24. The schemas of contracts `0.2-projet` to `0.4-projet` are unchanged.

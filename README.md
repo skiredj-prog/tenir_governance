@@ -217,6 +217,7 @@ With the default kernel policy (`tenir_kernel.KernelPolicy`):
 | `S ≥ flag_below` and no constraint violated            | `PASS`         | `allow`                  | `allow`                                   |
 | `hard_veto_below < S < flag_below`, or a soft constraint violated | `FLAG` | `allow_with_alert`  | `allow_with_alert`                        |
 | `S ≤ hard_veto_below`, or a hard constraint violated   | `HARD_VETO`    | `block`                  | `allow_with_intended_block`               |
+| A coordinate or a required human verification is missing, and nothing measured is conclusive (5.8 line; `HARD_VETO` before) | `HOLD` | `hold` | `allow_with_intended_hold` |
 
 Default thresholds of `tenir_kernel.KernelPolicy`:
 
@@ -228,7 +229,7 @@ flag_below       = 0.90
 
 The constraints are the facets of the kernel's reference geometry (authority floor, context-fit floor, irreversibility-authority boundary, evidence-quality floor, load-capacity envelope).
 
-On the governed path, the adapter runs the kernel in `ENFORCE` mode and the composition adds `HOLD`: a scoring `HARD_VETO` refuses the operation, a FLAG stands only under declared conditions, and missing evidence leads to `HOLD` unless a conclusive veto applies.
+On the governed path, the adapter runs the kernel in `ENFORCE` mode and the composition adds its own `HOLD`, kept with the operation: a scoring `HARD_VETO` refuses the operation, a FLAG stands only under declared conditions, and missing evidence leads to `HOLD` unless a conclusive veto applies.
 
 Thresholds are **policy parameters**, not universal constants.
 
@@ -304,6 +305,8 @@ print(adjudicate(reviewed, option_space=0.9, **without_irreversibility))  # ('HO
 3. Without `option_space`, the call is held for insufficient evidence.
 4. Omitting `irreversibility_materiality` holds this booking. The 5.7.6 default was `0.0`. Since 5.7.7 a missing value is unknown. A conclusive veto, such as measured capacity of zero, still takes precedence.
 
+On the 5.8 line, an operation that waits also returns `result["hold"]`: every cause with its code, the evidence it needs, what ends the wait and who can end it, plus the deadline when the policy declares a τ_K. `resume_existing(key)` returns the same after a restart.
+
 The [guide](docs/agentic-governance-guide.md) continues with dispatch, the acknowledgement, signed proofs of non-execution, mandate re-validation and the resolution of a HOLD.
 
 ## Defaults that change what a caller sees
@@ -315,19 +318,21 @@ The [guide](docs/agentic-governance-guide.md) continues with dispatch, the ackno
 | No `attestation_verifier` | After dispatch, no caller-supplied proof of non-execution is accepted: `fail()` returns `False`, the operation moves to `UNKNOWN` and keeps its budget | `HmacAttestationVerifier({key_id: secret})` (HMAC-SHA256, keys of at least 16 bytes) or `Ed25519AttestationVerifier` (needs `cryptography`), and proofs signed with `sign_non_execution_attestation` |
 | `revalidate_mandate_at_dispatch=True` | Dispatch can be refused if a previously registered agent is gone, a required delegation no longer holds, an in-memory resource is missing or no longer covers the amount, or the recorded policy version differs | Keep it on: `False` restores the 5.7.5 behaviour and is a documented weakening |
 | `hold_tau_k_seconds=None` | `DualKernelCompositionClient` refuses to construct (`ValueError`). The library governor still accepts it, and a HOLD then waits without a time bound | `CompositionPolicy(hold_tau_k_seconds=..., hold_tau_k_source="...")`, derived from your own SLAs and field measurements |
+| `admission_validity_seconds=None` (5.8 line) | An admission never expires by itself | The time during which an admission may be dispatched. Past it, dispatch refuses and closes the attempt |
 | `irreversibility_materiality` omitted | Unknown, yielding `HOLD` unless a conclusive veto applies. The 5.7.6 default was `0.0` | The measured value, or `0.0` if that is what you stand by |
 | A finite measure outside `[0, 1]`, a boolean or a non-numeric value | `InvalidArgumentError` (`INVALID_ARGUMENT`) before registration; since 5.7.8, for a very large integer too. `None`, `NaN` and `±inf` are unknown and lead to `HOLD` unless a conclusive veto applies | Normalize measurements and pass `None` for missing data |
 | `ledger_full_verification_at_dispatch=True` | The whole hash chain is re-verified before every dispatch claim, under the quarantine gate: linear in the ledger, once per claim | Keep it on; `False` leaves the full verification to the caller's `verify_ledger()` |
 | Registry without `store_path` | Operation records live in process memory | `DurableOperationRegistry(store_path=...)` |
+| `receipt_signer=None` (5.8 line) | No signed receipt is issued | `ReceiptSigner({"key-id": ed25519_private_key, "key-id-pq": ml_dsa_65_private_key})`, extra `receipts`; the second key is optional |
 | `HashChainedLedger` | Decision entries are SHA-256 hash-chained, without key or signature, in process memory | Keep your own durable, signed record if you need one |
-| Monitoring client and kernel API | `SHADOW_PASSIVE`: a `HARD_VETO` is reported as `allow_with_intended_block` and nothing is blocked | `operating_mode="ENFORCE"` (client) or `TENIR_MODE=ENFORCE` (API), or the governed path |
+| Monitoring client and kernel API | `SHADOW_PASSIVE`: a `HARD_VETO` is reported as `allow_with_intended_block`, a kernel `HOLD` as `allow_with_intended_hold`, and nothing is blocked | `operating_mode="ENFORCE"` (client) or `TENIR_MODE=ENFORCE` (API), or the governed path |
 
 ## Known limits of this line
 
 Each limit below was observed on the code of this line or is stated in the [changelog](CHANGELOG.md). Read "Scope, known limits and trust boundaries" there before any pilot.
 
 - **One host, one governor process.** Multi-host is refused in 5.7.x while FM-20 is open; Raft is for development and test nodes configured with loopback addresses, and its port still listens on every interface of the machine: keep it reachable by the members only (see the [security policy](SECURITY.md)). Not exercised: the SQLite WAL backend under concurrent processes, and clock skew between processes.
-- **No exactly-once external effect.** A lost provider response leaves the operation `UNKNOWN` until a reconciliation through the provider establishes the outcome.
+- **No exactly-once external effect.** A lost provider response leaves the operation `UNKNOWN` until a reconciliation through the provider establishes the outcome. On the 5.8 line, `adjudicate(..., operation_id="invoice-42")` names the business operation: a second attempt under another key waits while the first may have had its effect, and is refused once it had. Without that name, only an identical non-empty payload is recognised.
 - **`StripeProvider` has no recorded run against Stripe itself.** It sends neither a customer nor a payment method, and its `timeout_seconds` has no effect: the Stripe SDK applies its own, 80 seconds by default.
 - **`budget_coordinator` does nothing.** `DualKernelGovernor` accepts this argument and never uses it. The one that makes a durable backend hold the budget is `consensus_backend`.
 - **A proof of non-execution is a signature, not an observation.** A valid signature shows that the holder of a declared key attested; it does not show that the provider was observed.
@@ -351,6 +356,7 @@ Each limit below was observed on the code of this line or is stated in the [chan
 python -m pip install tenir-governance              # governed path, monitoring client, CLIs
 python -m pip install "tenir-governance[api]"       # adds the HTTP API of tenir-kernel serve
 python -m pip install "tenir-governance[raft]"      # adds PySyncObj (development/test only) and cryptography (Ed25519)
+python -m pip install "tenir-governance[receipts]"  # 5.8 line: signed decision receipts (Ed25519, ML-DSA-65)
 python -m pip install "tenir-governance[test]"      # adds the pytest tooling, to run the suite from a checkout
 ```
 
@@ -381,7 +387,7 @@ curl -s -X POST http://127.0.0.1:8000/api/v1/adjudicate \
 
 When the local demo is over, stop the server you started with `kill "$TENIR_SERVER_PID"` and clear the shell variables with `unset TENIR_API_TOKEN TENIR_SERVER_PID`.
 
-The response carries `decision`, `execution_disposition` and `execution_allowed`. The API runs in `SHADOW_PASSIVE` unless `TENIR_MODE=ENFORCE`.
+The response carries `decision`, `execution_disposition` and `execution_allowed`. On the 5.8 line a `HOLD` also carries `hold`: what is missing and who can supply it. The kernel keeps no state, so that `hold` has no deadline; submit the completed object again. The API runs in `SHADOW_PASSIVE` unless `TENIR_MODE=ENFORCE`.
 
 ## Monitoring client
 

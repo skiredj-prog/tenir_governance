@@ -27,6 +27,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from ..objects import Agent, Passage, Trajectory, Delegation, Resource, MissionInvariant
+from ..objects.invariant import NotEvaluated
 from ..objects.passage import ExecutionStatus as PassageStatus
 from ..composition.decisions import Decision, CheckType
 from ..operations.budget import _positive_finite_float
@@ -398,7 +399,13 @@ class TransitionMembrane:
         for inv in self.state.invariants:
             holds, reason = inv.evaluate(system_state)
             if not holds:
-                severity = Decision.HARD_VETO if inv.severity == "hard" else Decision.FLAG
+                if inv.severity != "hard":
+                    severity = Decision.FLAG
+                elif isinstance(reason, NotEvaluated):
+                    # Unknown is not violated (RFC-2 §2): hold until it can be evaluated.
+                    severity = Decision.HOLD
+                else:
+                    severity = Decision.HARD_VETO
                 checks.append(CheckResult(inv.invariant_id, CheckType.MANDATORY, severity, reason))
 
         # Compose checks into a single membrane decision

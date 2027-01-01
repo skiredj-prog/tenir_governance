@@ -251,7 +251,7 @@ class TestCrashAfterExternalAcceptance:
         # Simulate: external system accepted, but response lost.
         # Reconciliation (in a real system) would query the provider.
         # Here we simulate successful reconciliation:
-        assert gov.confirm(p.idempotency_key)
+        assert gov.confirm(p.idempotency_key, provider_reference="ref-1", source="test")
         record = gov.registry.get(p.idempotency_key)
         assert record.state == OperationState.CONFIRMED
         assert record.state.is_terminal
@@ -338,7 +338,7 @@ class TestCrashBeforeConfirmation:
         assert recovery["unresolved"][0]["state"] == OperationState.DISPATCHING.value
 
         # Reconciliation confirms the effect
-        gov.confirm(p.idempotency_key)
+        gov.confirm(p.idempotency_key, provider_reference="ref-1", source="test")
         record = gov.registry.get(p.idempotency_key)
         assert record.state == OperationState.CONFIRMED
 

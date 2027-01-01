@@ -11,7 +11,15 @@ T = TypeVar("T")
 
 
 class GovernanceBlockedError(RuntimeError):
-    """Raised when ENFORCE mode returns a hard veto before a tool is called."""
+    """Raised when ENFORCE mode refuses or holds an action before a tool is called.
+
+    ``decision["decision"]`` tells a refusal (``HARD_VETO``) from a wait
+    (``HOLD``); for a wait, ``hold`` says what is missing and who can supply it.
+    """
+
+    @property
+    def held(self) -> bool:
+        return self.decision.get("decision") == "HOLD"
 
     def __init__(self, decision: Mapping[str, Any]) -> None:
         self.decision = dict(decision)
@@ -21,7 +29,7 @@ class GovernanceBlockedError(RuntimeError):
 class PythonConnector:
     """Evaluate a TENIR 1.2 object before entering a Python side-effect boundary.
 
-    Shadow modes report intended blocks but continue to the callable. ENFORCE
+    Shadow modes report intended blocks and holds but continue to the callable. ENFORCE
     skips the callable whenever the kernel returns ``execution_allowed=False``.
     """
 

@@ -112,7 +112,7 @@ def test_hold_resolve_then_dispatch_does_not_double_reserve():
 
     # Dispatch + confirm.
     gov.dispatch_and_execute(p.idempotency_key, "budget", 10.0, flag_conditions_met=TEST_FLAG_ACK)
-    assert gov.confirm(p.idempotency_key) is True
+    assert gov.confirm(p.idempotency_key, provider_reference="ref-1", source="test") is True
 
     assert gov.registry.get(p.idempotency_key).state == OperationState.CONFIRMED
     assert budget.reserved == 0.0
@@ -324,7 +324,7 @@ def test_authorize_exit_approve_returns_to_hold_until_fresh_readjudication():
 
     # Clean up: dispatch and confirm to release the reservation.
     gov.dispatch_and_execute(p.idempotency_key, "budget", 10.0, flag_conditions_met=TEST_FLAG_ACK)
-    gov.confirm(p.idempotency_key)
+    gov.confirm(p.idempotency_key, provider_reference="ref-1", source="test")
     assert budget.reserved == 0.0
     assert budget.consumed == 10.0
 
@@ -737,7 +737,7 @@ def test_direct_confirm_commits_durable_reservation_before_terminal_state(tmp_pa
     )
     assert transitioned
 
-    assert gov.confirm(passage.idempotency_key) is True
+    assert gov.confirm(passage.idempotency_key, provider_reference="ref-1", source="test") is True
     final_record = gov.registry.get(passage.idempotency_key)
     state = backend.get_state("budget")
     assert final_record.state == OperationState.CONFIRMED
@@ -978,7 +978,7 @@ def test_confirm_from_reserved_does_not_commit_budget_before_rejected_transition
     assert record.state == OperationState.RESERVED
     before = backend.get_state("budget")
 
-    assert gov.confirm(passage.idempotency_key) is False
+    assert gov.confirm(passage.idempotency_key, provider_reference="ref-1", source="test") is False
 
     after = backend.get_state("budget")
     latest = gov.registry.get(passage.idempotency_key)
@@ -1004,7 +1004,7 @@ def test_confirm_refuses_budgeted_operation_without_durable_resource_identity(tm
         state=OperationState.DISPATCHING,
     ))
 
-    assert gov.confirm(key) is False
+    assert gov.confirm(key, provider_reference="ref-1", source="test") is False
     assert gov.registry.get(key).state == OperationState.DISPATCHING
 
 
@@ -1023,7 +1023,7 @@ def test_concurrent_confirm_and_proven_fail_settle_budget_consistently(tmp_path,
 
     def confirm_worker():
         start.wait(timeout=5)
-        results["confirm"] = gov.confirm(key)
+        results["confirm"] = gov.confirm(key, provider_reference="ref-1", source="test")
 
     def fail_worker():
         start.wait(timeout=5)
@@ -1107,7 +1107,7 @@ def test_cross_instance_confirm_and_proven_fail_cannot_diverge_durable_budget(tm
     results = {}
 
     def confirm_worker():
-        results["confirm"] = gov1.confirm(key)
+        results["confirm"] = gov1.confirm(key, provider_reference="ref-1", source="test")
 
     def fail_worker():
         results["fail"] = gov2.fail(
@@ -1172,7 +1172,7 @@ def test_subprocess_confirm_and_proven_fail_serialize_durable_budget(tmp_path):
         try:
             start.wait(timeout=10)
             if kind == "confirm":
-                value = gov.confirm(key)
+                value = gov.confirm(key, provider_reference="ref-1", source="test")
             else:
                 value = gov.fail(
                     key, "budget", 10.0, non_execution_attested=_attested(key),

@@ -217,6 +217,10 @@ class HoldRecord:
         execution_record: canonical record of what is known of the effect at
                      closure ("CONFIRMED_NONEXECUTION" when the attempt was
                      never dispatched). The runtime label stays FAILED.
+        causes: why the operation waits, one mapping per cause (code, source,
+                     detail, required_evidence, exit_condition, lifted_by; see
+                     composition.hold_detail). Empty in a record written
+                     before 5.8.
     """
     hold_start: str = ""
     tau_k_seconds: float = 0.0
@@ -229,6 +233,7 @@ class HoldRecord:
     exhaustion_disposition: str = ""
     exhausted_at: str = ""
     execution_record: str = ""
+    causes: list = field(default_factory=list)
 
     @property
     def is_escalated(self) -> bool:
@@ -427,6 +432,34 @@ class OperationRecord:
     approval_requests: list[dict] = field(default_factory=list)
     approval_answers: list[dict] = field(default_factory=list)
     approvals: list[dict] = field(default_factory=list)
+    # 5.8 development line (commit proof). admission_expires_at: when the
+    # admission stops allowing a dispatch; empty when the policy bounds none.
+    # provider_reference: the last reference the provider gave, whatever the
+    # outcome. effect_evidence: what established CONFIRMED, written with it.
+    admission_expires_at: str = ""
+    provider_reference: str = ""
+    effect_evidence: dict | None = None
+    # Every signed decision receipt of this operation, oldest first (receipts.py).
+    receipts: list[dict] = field(default_factory=list)
+
+    @property
+    def stated_operation_id(self) -> tuple[str, str] | None:
+        """The business operation the caller named, or None when it named none.
+
+        Profile S fills ``operation_id`` with the idempotency key by default;
+        that names the attempt, not the business operation.
+        """
+        if not self.operation_id or self.operation_id == self.idempotency_key:
+            return None
+        return (self.institutional_scope, self.operation_id)
+
+    @property
+    def non_execution_established(self) -> bool:
+        """True when this attempt is closed without effect: it blocks no other."""
+        if self.state == OperationState.FAILED:
+            return True
+        return (self.state == OperationState.UNKNOWN and self.hold_record is not None
+                and self.hold_record.execution_record == "CONFIRMED_NONEXECUTION")
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -444,6 +477,16 @@ class OperationRecord:
         d.pop("hold_record", None)
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__},
                    hold_record=hold_record)
+
+
+def admission_expired(record: OperationRecord, now: str) -> bool:
+    """True from the end of the admission's validity on; an unreadable end is an expired one."""
+    if not record.admission_expires_at:
+        return False
+    try:
+        return datetime.fromisoformat(now) >= datetime.fromisoformat(record.admission_expires_at)
+    except (TypeError, ValueError):
+        return True
 
 
 class DurableOperationRegistry:
@@ -1012,6 +1055,7 @@ class DurableOperationRegistry:
         commit_gate_verified: bool = False,
         admission_terms: Mapping[str, Any] | None = None,
         approvals: list[dict] | None = None,
+        effect_evidence: Mapping[str, Any] | None = None,
     ) -> tuple[bool, OperationState | None]:
         """Enforce shared quarantine even for direct registry admission calls.
 
@@ -1034,6 +1078,7 @@ class DurableOperationRegistry:
                     commit_gate_verified=commit_gate_verified,
                     admission_terms=admission_terms,
                     approvals=approvals,
+                    effect_evidence=effect_evidence,
                 )
         return self._transition_to_unchecked_quarantine(
             idempotency_key,
@@ -1044,6 +1089,7 @@ class DurableOperationRegistry:
             commit_gate_verified=commit_gate_verified,
             admission_terms=admission_terms,
             approvals=approvals,
+            effect_evidence=effect_evidence,
         )
 
     def _transition_to_unchecked_quarantine(
@@ -1057,6 +1103,7 @@ class DurableOperationRegistry:
         commit_gate_verified: bool = False,
         admission_terms: Mapping[str, Any] | None = None,
         approvals: list[dict] | None = None,
+        effect_evidence: Mapping[str, Any] | None = None,
     ) -> tuple[bool, OperationState | None]:
         """Atomically transition an operation to a new state.
 
@@ -1094,12 +1141,22 @@ class DurableOperationRegistry:
 
         ``approvals`` (PA-12) records, in the same write as the transition, the
         persons' yes that the admission or the claim relied on.
+
+        ``effect_evidence`` records, in the same write as a CONFIRMED
+        transition, what established the external effect.
+
+        A DISPATCHING transition is also refused, under the same lock, once the
+        admission has expired or while another attempt at the same business
+        operation may have had an effect (``conflicting_attempt``).
         """
+        if effect_evidence is not None and new_state != OperationState.CONFIRMED:
+            raise ValueError("effect_evidence applies only to a CONFIRMED transition")
+        evidence = None if effect_evidence is None else json.loads(json.dumps(dict(effect_evidence)))
         terms: dict[str, Any] = {}
         if admission_terms is not None:
             if new_state != OperationState.RESERVED:
                 raise ValueError("admission_terms apply only to a RESERVED transition")
-            unknown_terms = set(admission_terms) - {"composed_decision", "flag_conditions"}
+            unknown_terms = set(admission_terms) - {"composed_decision", "flag_conditions", "expires_at"}
             if unknown_terms:
                 raise ValueError(f"unsupported admission term(s): {sorted(unknown_terms)}")
             decision = admission_terms.get("composed_decision", "")
@@ -1114,7 +1171,8 @@ class DurableOperationRegistry:
             if decision == "FLAG" and not conditions:
                 raise ValueError("a FLAG admission must record at least one condition")
             terms = {"composed_decision": decision,
-                     "flag_conditions": conditions if decision == "FLAG" else []}
+                     "flag_conditions": conditions if decision == "FLAG" else [],
+                     "expires_at": str(admission_terms.get("expires_at") or "")}
         if hold_record is not None and hold_record_changes:
             raise ValueError("provide hold_record or hold_record_changes, not both")
         if hold_record is not None and not isinstance(hold_record, HoldRecord):
@@ -1167,6 +1225,10 @@ class DurableOperationRegistry:
                         return False, prev_state  # already dispatching
                     if record.state.is_dispatched:
                         return False, prev_state  # already dispatched
+                    if self._conflicting_attempt(record, at_dispatch=True) is not None:
+                        return False, prev_state
+                    if admission_expired(record, utc_isoformat(self._clock)):
+                        return False, prev_state
                     if record.commit_gate_required:
                         consumption = record.commit_consumption_receipt
                         body = consumption.get("body", {}) if isinstance(consumption, dict) else {}
@@ -1189,7 +1251,8 @@ class DurableOperationRegistry:
                 previous_hold_record = record.hold_record
                 previous_claimed_by = record.dispatch_claimed_by
                 previous_terms = (record.composed_decision, list(record.flag_conditions),
-                                  record.flag_conditions_met, list(record.approvals))
+                                  record.flag_conditions_met, list(record.approvals),
+                                  record.admission_expires_at, record.effect_evidence)
                 previous_updated_at = record.updated_at
                 previous_history = list(record.state_history)
                 record.state = new_state
@@ -1207,6 +1270,9 @@ class DurableOperationRegistry:
                     # A fresh admission (first or after HOLD) starts with no
                     # acknowledgement: dispatch must obtain it again.
                     record.flag_conditions_met = None
+                    record.admission_expires_at = terms["expires_at"]
+                if evidence is not None:
+                    record.effect_evidence = evidence
                 if approvals is not None:
                     record.approvals = [dict(a) for a in approvals]
                 try:
@@ -1225,7 +1291,8 @@ class DurableOperationRegistry:
                         record.hold_record = previous_hold_record
                         record.dispatch_claimed_by = previous_claimed_by
                         (record.composed_decision, record.flag_conditions,
-                         record.flag_conditions_met, record.approvals) = previous_terms
+                         record.flag_conditions_met, record.approvals,
+                         record.admission_expires_at, record.effect_evidence) = previous_terms
                     raise
                 return True, prev_state
             finally:
@@ -1422,6 +1489,137 @@ class DurableOperationRegistry:
                         record.approval_requests, record.approval_answers = before
                         raise
                 return ""
+            finally:
+                if flock:
+                    flock.close()
+
+    def _conflicting_attempt(self, record: OperationRecord, *, at_dispatch: bool) -> OperationRecord | None:
+        """Another attempt at the same business operation that forbids this one.
+
+        Same ``operation_id``: at admission, any attempt registered before this
+        one and not closed without effect; at dispatch, any attempt already
+        sent. Attempts wait in registration order, so two never wait for each
+        other.
+
+        Without an ``operation_id`` on both sides, the runtime can only notice
+        that the action, resource, amount and (non-empty) payload are the same.
+        Repeating an identical operation is legitimate, so it stops the second
+        one only while the first one's outcome is unknown, or, at dispatch,
+        while the first one is being sent.
+
+        Caller holds the registry lock on a fresh view.
+        """
+        sent = (OperationState.DISPATCHING, OperationState.UNKNOWN)
+        named, earlier = record.stated_operation_id, True
+        for other in self._records.values():
+            if other.idempotency_key == record.idempotency_key:
+                earlier = False
+                continue
+            if other.non_execution_established:
+                continue
+            if named is not None and other.stated_operation_id is not None:
+                if named != other.stated_operation_id:
+                    continue
+                if other.state in sent or other.state == OperationState.CONFIRMED or (earlier and not at_dispatch):
+                    return other
+            elif (record.payload_hash != EMPTY_PAYLOAD_HASH
+                    and other.state in (sent if at_dispatch else (OperationState.UNKNOWN,))
+                    and (other.payload_hash, other.action_type, other.resource_id, other.amount)
+                    == (record.payload_hash, record.action_type, record.resource_id, record.amount)):
+                return other
+        return None
+
+    def conflicting_attempt(self, idempotency_key: str, *, at_dispatch: bool = False) -> OperationRecord | None:
+        """See ``_conflicting_attempt``. None when nothing forbids this attempt."""
+        with self._lock:
+            flock = self._lock_file()
+            try:
+                if self._store_path and os.path.exists(self._store_path):
+                    self._load()
+                if self._corrupted:
+                    raise RuntimeError("Registry store is corrupted — cannot look for another attempt.")
+                record = self._records.get(idempotency_key)
+                return None if record is None else self._conflicting_attempt(record, at_dispatch=at_dispatch)
+            finally:
+                if flock:
+                    flock.close()
+
+    def record_provider_reference(self, idempotency_key: str, reference: str) -> bool:
+        """Keep the reference the provider gave for an attempt whose outcome is still open."""
+        if not isinstance(reference, str) or not reference.strip():
+            raise ValueError("provider_reference must be a non-empty string")
+        with self._lock:
+            if self._corrupted:
+                raise RuntimeError("Registry store is corrupted — refuse to record a provider reference.")
+            flock = self._lock_file()
+            try:
+                if self._store_path and os.path.exists(self._store_path):
+                    self._load()
+                record = self._records.get(idempotency_key)
+                if record is None or record.state not in (OperationState.DISPATCHING, OperationState.UNKNOWN):
+                    return False
+                before, record.provider_reference = record.provider_reference, reference
+                try:
+                    self._persist()
+                except BaseException:
+                    record.provider_reference = before
+                    raise
+                return True
+            finally:
+                if flock:
+                    flock.close()
+
+    def append_receipt(self, idempotency_key: str, receipt: Mapping[str, Any]) -> bool:
+        """Keep a signed decision receipt with its operation. Receipts are never replaced."""
+        value = json.loads(json.dumps(dict(receipt)))
+        with self._lock:
+            if self._corrupted:
+                raise RuntimeError("Registry store is corrupted — refuse to keep a receipt.")
+            flock = self._lock_file()
+            try:
+                if self._store_path and os.path.exists(self._store_path):
+                    self._load()
+                record = self._records.get(idempotency_key)
+                if record is None:
+                    return False
+                record.receipts.append(value)
+                try:
+                    self._persist()
+                except BaseException:
+                    record.receipts.pop()
+                    raise
+                return True
+            finally:
+                if flock:
+                    flock.close()
+
+    def record_hold_causes(self, idempotency_key: str, causes: list[dict]) -> bool:
+        """Replace the causes of an operation still in HOLD, after a re-adjudication.
+
+        The start of the HOLD and its τ_K do not move: a new cause does not
+        give more time. Returns False when the operation is not in HOLD.
+        """
+        value = json.loads(json.dumps(list(causes)))
+        with self._lock:
+            if self._corrupted:
+                raise RuntimeError("Registry store is corrupted — refuse to record HOLD causes.")
+            flock = self._lock_file()
+            try:
+                if self._store_path and os.path.exists(self._store_path):
+                    self._load()
+                record = self._records.get(idempotency_key)
+                if record is None or record.state != OperationState.HOLD or record.hold_record is None:
+                    return False
+                before = record.hold_record.causes
+                if before == value:
+                    return True
+                record.hold_record.causes = value
+                try:
+                    self._persist()
+                except BaseException:
+                    record.hold_record.causes = before
+                    raise
+                return True
             finally:
                 if flock:
                     flock.close()

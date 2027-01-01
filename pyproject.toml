@@ -71,6 +71,8 @@ raft = [
     "cryptography>=50,<51",
 ]
 ep02 = ["cryptography>=43,<51"]
+# Signed decision receipts. ML-DSA-65 needs cryptography 48 or later.
+receipts = ["cryptography>=48,<51"]
 
 [tool.setuptools]
 packages = ["tenir_governance", "tenir_governance.objects", "tenir_governance.composition", "tenir_governance.membrane", "tenir_governance.operations", "tenir_governance.assessment", "tenir_governance.experimental", "tenir_governance.controls", "tenir_kernel", "tenir_kernel.connectors", "tenir_kernel.schemas", "tenir_kernel.examples"]
