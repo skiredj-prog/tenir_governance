@@ -138,25 +138,38 @@ def evaluate_geometry(
                 }
             ],
             "soft_violations": [],
+            "unevaluated_facets": [],
         }
 
     normalized = _validate_point(point)
     facet_results: list[dict[str, Any]] = []
     hard_violations: list[dict[str, Any]] = []
     soft_violations: list[dict[str, Any]] = []
+    unevaluated: list[dict[str, Any]] = []
     margins: list[float] = []
 
     for facet in policy.facets:
         missing = sorted(set(facet.normal) - normalized.keys())
         if missing:
+            # Coordinates are in [0, 1], so the most favourable value of a
+            # missing one contributes min(0, coefficient). A hard facet violated
+            # even then is conclusive; otherwise nobody knows, and unknown is
+            # not violated: the facet is reported as not evaluated.
+            least = sum(coefficient * normalized[axis] if axis in normalized else min(0.0, coefficient)
+                        for axis, coefficient in facet.normal.items())
             result = {
                 "facet_id": facet.facet_id,
-                "severity": "hard",
+                "severity": facet.severity,
                 "signed_margin": None,
                 "rationale": f"Missing required geometry coordinate(s): {', '.join(missing)}.",
+                "missing_coordinates": missing,
             }
+            if facet.severity == "hard" and least - facet.bound > 1e-9:
+                result["rationale"] = f"{facet.rationale} Conclusive whatever {', '.join(missing)} is."
+                hard_violations.append(result)
+            else:
+                unevaluated.append(result)
             facet_results.append(result)
-            hard_violations.append(result)
             continue
 
         value = sum(coefficient * normalized[axis] for axis, coefficient in facet.normal.items())
@@ -176,11 +189,13 @@ def evaluate_geometry(
     return {
         "geometry_id": geometry_id,
         "policy_version": policy.version,
-        "feasible": not hard_violations,
+        # False also when a facet could not be evaluated: feasibility is shown, not assumed.
+        "feasible": not hard_violations and not unevaluated,
         "minimum_signed_margin": round(min(margins), 8) if margins else None,
         "facet_results": facet_results,
         "hard_violations": hard_violations,
         "soft_violations": soft_violations,
+        "unevaluated_facets": unevaluated,
     }
 
 

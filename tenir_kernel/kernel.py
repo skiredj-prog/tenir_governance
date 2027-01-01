@@ -20,6 +20,18 @@ ENGINE_SPEC_VERSION = "TENIR-2.0"
 VALID_MODES = frozenset({"SHADOW_OFF", "SHADOW_PASSIVE", "SHADOW_CRITICAL", "ENFORCE"})
 
 
+# Same format as the holds of tenir_governance.composition.hold_detail.
+HOLD_FORMAT = "tenir-gov/hold/1"
+
+
+def hold_cause(code: str, source: str, detail: str, required_evidence: list[str],
+               exit_condition: str, lifted_by: str) -> dict[str, Any]:
+    """One reason to wait, with what ends the wait and who can end it."""
+    return {"code": code, "source": source, "detail": detail,
+            "required_evidence": required_evidence,
+            "exit_condition": exit_condition, "lifted_by": lifted_by}
+
+
 class KernelInputError(ValueError):
     """An input is not admissible under the TENIR runtime contract."""
 
@@ -57,7 +69,18 @@ class TenirKernel:
         mode: str = "SHADOW_PASSIVE",
         hard_gate_reasons: tuple[str, ...] = (),
         soft_gate_reasons: tuple[str, ...] = (),
+        hold_causes: tuple[Mapping[str, Any], ...] = (),
     ) -> dict[str, Any]:
+        """Return PASS, FLAG, HOLD or HARD_VETO.
+
+        HOLD: a coordinate or a verification the policy needs is missing and
+        nothing measured is conclusive. A conclusive violation governs over a
+        missing input, and a missing input over a warning. In ENFORCE a HOLD
+        does not execute; in shadow modes it is reported and executes, like
+        every other intended refusal. The kernel keeps no state: ``hold`` names
+        no deadline, and the caller submits a completed object again. Holds
+        that are kept, bounded and escalated belong to the governor.
+        """
         mode = mode.upper()
         if mode not in VALID_MODES:
             raise KernelInputError(f"unsupported operating mode: {mode}")
@@ -88,13 +111,17 @@ class TenirKernel:
                 "feasible": False,
                 "minimum_signed_margin": None,
                 "facet_results": [],
-                "hard_violations": [{
+                "hard_violations": [],
+                "soft_violations": [],
+                "unevaluated_facets": [{
                     "facet_id": "missing-geometry-point",
                     "severity": "hard",
                     "signed_margin": None,
                     "rationale": "Constraint geometry coordinates are required for adjudication.",
+                    "missing_coordinates": sorted({
+                        axis for facet in self.policy.geometry.facets for axis in facet.normal
+                    }),
                 }],
-                "soft_violations": [],
             }
         else:
             geometry_result = evaluate_geometry(
@@ -113,11 +140,23 @@ class TenirKernel:
             soft_reasons.append(f"S={score:.6f} is below flag floor {self.policy.flag_below}")
         soft_reasons.extend(v["rationale"] for v in geometry_result["soft_violations"])
 
+        causes = [dict(c) for c in hold_causes]
+        causes.extend(hold_cause(
+            "MISSING_MEASURE", v["facet_id"], v["rationale"], v["missing_coordinates"],
+            "The object is submitted again with every missing coordinate; it is then evaluated in full.",
+            "whoever can measure the missing coordinate; the caller supplies it",
+        ) for v in geometry_result["unevaluated_facets"])
+
         if hard_reasons:
             decision = "HARD_VETO"
             disposition = "block" if mode == "ENFORCE" else "allow_with_intended_block"
             allowed = mode != "ENFORCE"
             reasons = hard_reasons
+        elif causes:
+            decision = "HOLD"
+            disposition = "hold" if mode == "ENFORCE" else "allow_with_intended_hold"
+            allowed = mode != "ENFORCE"
+            reasons = [c["detail"] for c in causes]
         elif soft_reasons:
             decision = "FLAG"
             disposition = "allow_with_alert"
@@ -140,6 +179,10 @@ class TenirKernel:
             "execution_allowed": allowed,
             "rationale": " ".join(reasons),
             "constraint_geometry": geometry_result,
+            **({"hold": {
+                "format": HOLD_FORMAT, "causes": causes, "held_since": None,
+                "tau_k_seconds": None, "tau_k_source": "", "deadline": None,
+            }} if decision == "HOLD" else {}),
         }
 
     def adjudicate_runtime_object(
@@ -158,6 +201,7 @@ class TenirKernel:
         validated = validate_runtime_object(runtime_object)
         scores = validated["scores"]
         hard_reasons: list[str] = []
+        hold_causes: list[dict[str, Any]] = []
         if validated["tau"]["tau_integrity"] == "breached":
             hard_reasons.append("TENIR invariant tau is breached.")
         if validated["epistemic"]["status"] == "invalid":
@@ -172,7 +216,13 @@ class TenirKernel:
             and pathway.get("raw_data_human_verification_required")
             and not pathway.get("human_verified_raw_data")
         ):
-            hard_reasons.append("Material irreversible-pathway evidence lacks required human verification.")
+            hold_causes.append(hold_cause(
+                "HUMAN_VERIFICATION_MISSING", "irreversible_pathway_assessment",
+                "Material irreversible-pathway evidence lacks required human verification.",
+                ["human_verified_raw_data"],
+                "A person verifies the raw data and the object is submitted again saying so.",
+                "the person in charge of verifying the raw data",
+            ))
 
         soft_gate_reasons = ("Runtime posture is CAUTION.",) if validated["posture"] == "CAUTION" else ()
         coordinates = coordinates_from_runtime_object(validated)
@@ -185,6 +235,7 @@ class TenirKernel:
             mode=mode,
             hard_gate_reasons=tuple(hard_reasons),
             soft_gate_reasons=soft_gate_reasons,
+            hold_causes=tuple(hold_causes),
         )
 
 

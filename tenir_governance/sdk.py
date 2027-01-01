@@ -436,6 +436,7 @@ class DualKernelCompositionClient:
         require_persistence: bool = False,
         enable_assessor: bool = False,
         attestation_verifier=None,
+        receipt_signer=None,
     ) -> None:
         """Initialize the dual-kernel composition client.
 
@@ -461,6 +462,9 @@ class DualKernelCompositionClient:
                 ``NonExecutionAttestation`` a caller passes to ``fail()``
                 after dispatch (5.7.6). Without one, only the runtime's own
                 provider observation can close a dispatched attempt as FAILED.
+            receipt_signer: Optional ``tenir_governance.receipts.ReceiptSigner``.
+                Every decision then carries a signed ``decision_receipt``, and
+                an admission without a valid one is not dispatched.
         """
         from .composition.governor import DualKernelGovernor, ScoringKernelAdapter
         from .composition.lattice import HashChainedLedger
@@ -524,6 +528,7 @@ class DualKernelCompositionClient:
             registry=self._registry,
             assessor=assessor,
             attestation_verifier=attestation_verifier,
+            receipt_signer=receipt_signer,
         )
 
     @property
@@ -559,9 +564,14 @@ class DualKernelCompositionClient:
         resource_id: str | None = None,
         amount: float = 0.0,
         trajectory_id: str | None = None,
+        operation_id: str | None = None,
     ) -> dict:
         """
         Run both-kernel composition adjudication.
+
+        ``operation_id`` names the business operation (an invoice, an order),
+        the same for every attempt at it: a second attempt then waits while the
+        first may have had its effect, and is refused once it had.
 
         Returns the governor's implementation-level result dict.
         Use conform_to_schema() to get TENIR 2.0 schema 1.2 conformant output.
@@ -574,7 +584,7 @@ class DualKernelCompositionClient:
             irreversibility_materiality=irreversibility_materiality,
             delegation=delegation,
             resource_id=resource_id, amount=amount,
-            trajectory_id=trajectory_id,
+            trajectory_id=trajectory_id, operation_id=operation_id,
         )
 
     def adjudicate_schema(
@@ -615,9 +625,11 @@ class DualKernelCompositionClient:
                                        payload=payload,
                                        flag_conditions_met=flag_conditions_met)
 
-    def confirm(self, idempotency_key: str) -> bool:
-        """Confirm the external effect occurred."""
-        return self._governor.confirm(idempotency_key)
+    def confirm(self, idempotency_key: str, *, provider_reference: str = "", source: str = "") -> bool:
+        """Confirm the external effect occurred, on the provider's reference
+        and the name of who or what observed it. Without both, False is
+        returned and a DISPATCHING operation moves to UNKNOWN."""
+        return self._governor.confirm(idempotency_key, provider_reference=provider_reference, source=source)
 
     def fail(self, idempotency_key: str, resource_id: str | None = None,
              amount: float = 0.0, *, non_execution_attested=None) -> bool:

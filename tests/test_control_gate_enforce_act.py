@@ -1,14 +1,15 @@
-"""Gate contract 0.4-projet: the ENFORCE act of the admission authority (5.8 development line, local).
+"""Gate contract 0.4-projet: the ENFORCE act of the admission authority (5.8 development line).
 
-REG-ARCH admission policy v0.1-projet, PA-10 (draft, not adopted; pilot chosen by the owner on
-2026-12-24, admission by him). An ENFORCE contract carries the act; the gate enforces it only when
-the deployment's register of acts in force holds the act with the same digest. Otherwise the
-contract returns to SHADOW and says so. The act is not a qualification and no control passes anything.
+REG-ARCH admission policy, PA-10 (adopted by the owner for the pilot on 2026-12-24). An ENFORCE
+contract carries the act; the gate enforces it only when the deployment's register of acts in force
+holds the act with the same digest and gives it an end date. Otherwise the contract returns to
+SHADOW and says so. The act is not a qualification and no control passes anything.
 """
 from __future__ import annotations
 
 import copy
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -78,9 +79,12 @@ def test_schema_04_requires_an_act_exactly_when_enforce():
 def test_an_act_in_the_register_enforces_without_the_test_flag(tmp_path):
     paths, act = enforce_04(tmp_path)
     contract = GateContract.load(*paths)
-    gate = ControlGate([contract], admission_register={act["act_id"]: act_sha256(act), "ACT-ADM-TEST-01": ADM_SHA})
+    # PA-10: an act of this format carries no end date; the register gives it, or the control only observes.
+    gate = ControlGate([contract], admission_register={act["act_id"]: act_sha256(act), "ACT-ADM-TEST-01": ADM_SHA},
+                       act_ends={act["act_id"]: "2027-03-24T06:00:00Z"})
     assert gate.demoted == {}
     gov = governor(gate)
+    gov.clock = lambda: datetime(2027, 1, 4, 9, 0, tzinfo=timezone.utc)
     result = admit(gov, "k1", payload={"invoice": "k1", "flag": "failing"})
     assert result["composed_decision"] == "HOLD"
     ev = result["control_gate"][0]

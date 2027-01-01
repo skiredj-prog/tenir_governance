@@ -37,6 +37,7 @@ ESCALATED is absorbing:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Any
 
 from ..runtime_clock import utc_isoformat
@@ -57,6 +58,14 @@ def _utc_now() -> str:
 def _utc_now_seconds() -> float:
     """Return current UTC time as epoch seconds (for τ_K calculations)."""
     return datetime.now(timezone.utc).timestamp()
+
+
+def missing_exit_fields(authorized_by: str, scope: str, authorization: str, reason: str) -> str:
+    """PA-12: a yes and a no both carry a name, a scope, a mandate reference and a motive. "" when complete."""
+    missing = [name for name, value in (("authorized_by", authorized_by), ("scope", scope),
+                                        ("authorization", authorization), ("reason", reason))
+               if not str(value or "").strip()]
+    return f"authorize_exit requires {', '.join(missing)}." if missing else ""
 
 
 class HoldManager:
@@ -93,6 +102,7 @@ class HoldManager:
         idempotency_key: str,
         tau_k_seconds: float = 0.0,
         tau_k_source: str = "",
+        causes: list[dict] | None = None,
     ) -> dict[str, Any]:
         """Transition an operation from CREATED to HOLD.
 
@@ -101,6 +111,9 @@ class HoldManager:
         No generic τ_K default is imposed. Scenario callers may explicitly
         pass 3600 seconds (1 hour) for a meaningful demonstration horizon.
         Production callers should pass an organization-owned SLA explicitly.
+
+        ``causes`` (why the operation waits, see composition.hold_detail) is
+        kept in the same registry write as the transition.
 
         Returns a dict with:
             - entered: bool (whether the transition succeeded)
@@ -129,6 +142,7 @@ class HoldManager:
             hold_start=self._now(),
             tau_k_seconds=tau_k_seconds,
             tau_k_source=tau_k_source,
+            causes=json.loads(json.dumps(list(causes or ()))),
         )
         success, _prev = self._registry.transition_to(
             idempotency_key, OperationState.HOLD, hold_record=hold_record,
@@ -242,8 +256,10 @@ class HoldManager:
         Per v7.1 §19: ESCALATED remains absorbing until an authorization model
         defines who signs, under what scope, and with which receipt. This
         method does not implement that model: the three strings below are
-        written into the ExitReceipt as given, and none of them is verified
-        (declared limit, CHANGELOG 5.7.7). The operator-authentication
+        written into the ExitReceipt as given (``verification`` DECLARED), and
+        none of them is verified (declared limit, CHANGELOG 5.7.7). An exit
+        without one of them, or without ``reason``, is refused, whether it
+        approves or denies (PA-12). The operator-authentication
         ceremony of Blueprint v4.4 §5 (G-R5-001) is not performed here.
 
         Args:
@@ -272,6 +288,11 @@ class HoldManager:
             return {"exited": False, "operation_state": record.state.value,
                     "exit_receipt": None,
                     "reason": f"Operation is in state {record.state.value}, not ESCALATED."}
+
+        missing = missing_exit_fields(authorized_by, scope, authorization, reason)
+        if missing:
+            return {"exited": False, "operation_state": record.state.value, "exit_receipt": None,
+                    "reason": missing}
 
         if approve and self._registry.quarantine_is_active():
             return {
@@ -360,6 +381,7 @@ class HoldManager:
         return {
             "expired": success,
             "operation_state": current.state.value if current else None,
+            "hold_outcome": "EXPIRED" if success else None,
             "execution_record": "CONFIRMED_NONEXECUTION" if success else None,
             "reason": "τ_K exhausted — FAIL-CLOSED rejection (not a resolution)." if success
                       else "Transition HOLD → FAILED failed.",

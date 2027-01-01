@@ -211,7 +211,7 @@ def test_failed_authorized_exit_does_not_leave_false_receipt(monkeypatch, tmp_pa
     monkeypatch.setattr(reg, "transition_to", lose_race)
     result = hm.authorize_exit(
         key, authorized_by="officer-1", scope="payment",
-        authorization="ceremony-G-R5-001", approve=True,
+        authorization="ceremony-G-R5-001", reason="test", approve=True,
     )
 
     assert result["exited"] is False
@@ -868,6 +868,7 @@ class TestGovernorHoldLifecycle:
             authorized_by="operator@org",
             scope="refund-approval",
             authorization="ceremony-G-R5-001",
+            reason="test",
             approve=True,
         )
         assert result["exited"] is True

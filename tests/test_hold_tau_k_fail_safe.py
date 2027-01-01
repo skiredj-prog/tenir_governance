@@ -177,7 +177,8 @@ def test_late_resolution_fails_closed_and_releases_budget(clock):
     res = _resolve(gov, p)
     assert res["hold_resolved"] is False
     assert res["tau_k_expired"] is True
-    assert res["composed_decision"] == Decision.HARD_VETO.value
+    assert res["composed_decision"] == Decision.HOLD.value  # nothing was found violated
+    assert res["hold_outcome"] == "EXPIRED"
     assert res["operation_state"] == OperationState.FAILED.value
     assert res["execution_record"] == "CONFIRMED_NONEXECUTION"
     assert budget.reserved == 0.0
@@ -188,14 +189,14 @@ def test_late_resolution_fails_closed_and_releases_budget(clock):
     assert gov.provider.calls == []
 
 
-def test_late_resolution_is_ledgered_as_hard_veto(clock):
+def test_late_resolution_is_ledgered_as_an_expiry_not_a_veto(clock):
     gov, _ = _governor(_policy())
     p = _held(gov)
     clock(TAU + 1)
     _resolve(gov, p)
     last = [e for e in gov.ledger.entries if e.idempotency_key == p.idempotency_key][-1]
     assert last.kernel == "hold_lifecycle"
-    assert last.decision == Decision.HARD_VETO.value
+    assert last.decision == "HOLD_EXPIRED"
     assert "τ_K exhausted" in last.rationale and "resolve_hold" in last.rationale
     assert "CONFIRMED_NONEXECUTION" in last.rationale
     assert gov.ledger.verify_chain()
@@ -216,7 +217,7 @@ def test_late_authorized_exit_fails_closed(clock):
     assert gov.escalate_hold(p.idempotency_key, "ops")["escalated"] is True
     clock(TAU + 1)
     out = gov.authorize_exit(p.idempotency_key, "risk-officer", "payment",
-                             "ceremony-G-R5-001", approve=True)
+                             "ceremony-G-R5-001", "test", approve=True)
     assert out["exited"] is False
     assert out["tau_k_expired"] is True
     assert out["operation_state"] == OperationState.FAILED.value
@@ -235,7 +236,7 @@ def test_exit_inside_bound_then_late_resolution_fails_closed(clock):
     gov.escalate_hold(p.idempotency_key, "ops")
     clock(TAU / 2)
     out = gov.authorize_exit(p.idempotency_key, "risk-officer", "payment",
-                             "ceremony-G-R5-001", approve=True)
+                             "ceremony-G-R5-001", "test", approve=True)
     assert out["exited"] is True
     clock(TAU)
     res = _resolve(gov, p)
@@ -250,7 +251,7 @@ def test_late_denial_still_denies(clock):
     gov.escalate_hold(p.idempotency_key, "ops")
     clock(TAU + 1)
     out = gov.authorize_exit(p.idempotency_key, "risk-officer", "payment",
-                             "ceremony-G-R5-001", approve=False)
+                             "ceremony-G-R5-001", "test", approve=False)
     assert out["operation_state"] == OperationState.FAILED.value
     assert budget.reserved == 0.0
 
@@ -265,7 +266,7 @@ def test_dispatch_of_unanswered_hold_past_bound_fails_closed(clock):
                                    payload={"action_type": "payment"}, flag_conditions_met=TEST_FLAG_ACK)
     assert out["dispatched"] is False
     assert out["tau_k_expired"] is True
-    assert out["composed_decision"] == Decision.HARD_VETO.value
+    assert out["composed_decision"] == Decision.HOLD.value and out["hold_outcome"] == "EXPIRED"
     assert gov.registry.get(p.idempotency_key).state == OperationState.FAILED
     assert budget.reserved == 0.0 and budget.consumed == 0.0
     assert gov.provider.calls == []
@@ -350,7 +351,7 @@ def test_exhaustion_is_recorded_in_structured_fields(clock):
     assert hold.execution_record == "CONFIRMED_NONEXECUTION"
     assert hold.tau_k_seconds == TAU and hold.tau_k_source == "test SLA"
     last = [e for e in gov.ledger.entries if e.idempotency_key == p.idempotency_key][-1]
-    assert last.composed_decision == Decision.HARD_VETO.value
+    assert last.composed_decision == Decision.HOLD.value
 
 
 def test_structured_record_survives_persistence(tmp_path, clock):
@@ -382,7 +383,7 @@ def test_release_failure_is_ledgered_and_leaves_attempt_open(clock, monkeypatch)
     assert res["budget_reconciliation_required"] is True
     assert res["operation_state"] == OperationState.HOLD.value
     last = [e for e in gov.ledger.entries if e.idempotency_key == p.idempotency_key][-1]
-    assert last.decision == Decision.HARD_VETO.value
+    assert last.decision == "HOLD_EXPIRED"
     assert "reconciliation required" in last.rationale
 
 
