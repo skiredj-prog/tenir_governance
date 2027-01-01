@@ -59,6 +59,14 @@ def _utc_now_seconds() -> float:
     return datetime.now(timezone.utc).timestamp()
 
 
+def missing_exit_fields(authorized_by: str, scope: str, authorization: str, reason: str) -> str:
+    """PA-12: a yes and a no both carry a name, a scope, a mandate reference and a motive. "" when complete."""
+    missing = [name for name, value in (("authorized_by", authorized_by), ("scope", scope),
+                                        ("authorization", authorization), ("reason", reason))
+               if not str(value or "").strip()]
+    return f"authorize_exit requires {', '.join(missing)}." if missing else ""
+
+
 class HoldManager:
     """Manages the HOLD lifecycle for operations in the durable registry.
 
@@ -242,8 +250,10 @@ class HoldManager:
         Per v7.1 §19: ESCALATED remains absorbing until an authorization model
         defines who signs, under what scope, and with which receipt. This
         method does not implement that model: the three strings below are
-        written into the ExitReceipt as given, and none of them is verified
-        (declared limit, CHANGELOG 5.7.7). The operator-authentication
+        written into the ExitReceipt as given (``verification`` DECLARED), and
+        none of them is verified (declared limit, CHANGELOG 5.7.7). An exit
+        without one of them, or without ``reason``, is refused, whether it
+        approves or denies (PA-12). The operator-authentication
         ceremony of Blueprint v4.4 §5 (G-R5-001) is not performed here.
 
         Args:
@@ -272,6 +282,11 @@ class HoldManager:
             return {"exited": False, "operation_state": record.state.value,
                     "exit_receipt": None,
                     "reason": f"Operation is in state {record.state.value}, not ESCALATED."}
+
+        missing = missing_exit_fields(authorized_by, scope, authorization, reason)
+        if missing:
+            return {"exited": False, "operation_state": record.state.value, "exit_receipt": None,
+                    "reason": missing}
 
         if approve and self._registry.quarantine_is_active():
             return {

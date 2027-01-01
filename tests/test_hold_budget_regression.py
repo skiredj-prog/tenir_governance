@@ -1522,7 +1522,7 @@ def test_hold_exit_release_failure_is_retryable_and_precedes_transition(tmp_path
             return gov.expire_hold(key)
         return gov.authorize_exit(
             key, authorized_by="ciso", scope="global",
-            authorization="ceremony-G-R5-001", approve=False,
+            authorization="ceremony-G-R5-001", reason="test", approve=False,
         )
 
     first = attempt_exit()

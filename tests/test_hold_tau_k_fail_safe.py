@@ -216,7 +216,7 @@ def test_late_authorized_exit_fails_closed(clock):
     assert gov.escalate_hold(p.idempotency_key, "ops")["escalated"] is True
     clock(TAU + 1)
     out = gov.authorize_exit(p.idempotency_key, "risk-officer", "payment",
-                             "ceremony-G-R5-001", approve=True)
+                             "ceremony-G-R5-001", "test", approve=True)
     assert out["exited"] is False
     assert out["tau_k_expired"] is True
     assert out["operation_state"] == OperationState.FAILED.value
@@ -235,7 +235,7 @@ def test_exit_inside_bound_then_late_resolution_fails_closed(clock):
     gov.escalate_hold(p.idempotency_key, "ops")
     clock(TAU / 2)
     out = gov.authorize_exit(p.idempotency_key, "risk-officer", "payment",
-                             "ceremony-G-R5-001", approve=True)
+                             "ceremony-G-R5-001", "test", approve=True)
     assert out["exited"] is True
     clock(TAU)
     res = _resolve(gov, p)
@@ -250,7 +250,7 @@ def test_late_denial_still_denies(clock):
     gov.escalate_hold(p.idempotency_key, "ops")
     clock(TAU + 1)
     out = gov.authorize_exit(p.idempotency_key, "risk-officer", "payment",
-                             "ceremony-G-R5-001", approve=False)
+                             "ceremony-G-R5-001", "test", approve=False)
     assert out["operation_state"] == OperationState.FAILED.value
     assert budget.reserved == 0.0
 

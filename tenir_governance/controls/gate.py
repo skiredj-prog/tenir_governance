@@ -1,11 +1,11 @@
 """Control gate: Translation Studio controls evaluated before admission and dispatch.
 
-5.8 development line, local, not released. Every control file read here is a
+5.8 development line, not released. Every control file read here is a
 candidate, not admitted (``CANDIDAT_NON_ADMIS``, evidence ``NON_ETABLI``); a
-0.4-projet contract may carry an ENFORCE act, never evidence.
+contract may carry an ENFORCE act from 0.4-projet on, never evidence.
 
 What crosses from the Studio to the runtime (gate contract
-``reg-translation-studio/contrat-porte/0.4-projet``, or the earlier
+``reg-translation-studio/contrat-porte/0.5-projet``, or the earlier ``0.4-projet``,
 ``0.3-projet`` and ``0.2-projet``, schemas in ``schemas/``; 0.2-projet is vendored byte for byte
 from the frozen plan, 0.3-projet derives from it):
 
@@ -23,7 +23,7 @@ designated control is absent from the file or is not PARTIELLE (a
 NON_OBSERVABLE part is never wired), when the file's identity differs from the
 contract's, or when one run on an empty view does not end in a usable verdict.
 Who may switch a control to ENFORCE is the admission authority (decision
-D-RPC-01; REG-ARCH admission policy v0.1-projet, PA-10, draft). From contract
+D-RPC-01; REG-ARCH admission policy v0.4-projet, PA-10, adopted for the pilot). From contract
 ``0.4-projet`` on, an ENFORCE contract carries that authority's act (holder,
 admitted property, the control's code digest, the digest of the same contract
 in SHADOW, its "does not cover" word for word, HOLD on error, the SHADOW runs
@@ -35,6 +35,15 @@ an act (0.2-projet, 0.3-projet) is refused unless the deployment says
 explicitly that it enforces controls nobody has admitted
 (``enforce_unadmitted=True``), kept for tests. The act is not a
 qualification, and no control ever passes anything.
+
+An act ends. In contract ``0.5-projet`` it carries the dates it takes effect, is
+reviewed and ends (90 days at most), and what refusing cost in the SHADOW run it
+cites; an act of a 0.4-projet contract takes its end and its review date from the deployment's
+register (``act_ends``, ``act_reviews``). Before it takes effect, from its end on, or when it has no end, the
+contract is in SHADOW and every evaluation says why; a review date that has passed is
+shown and changes nothing. A 0.5-projet contract also says whether a mandated person may
+approve an operation this control holds, in which role, for how long, or why not and
+whom to ask (``approval``). The cost is never read by a verdict.
 
 At each evaluation the runtime writes a gate view: a journal of format 1 (the
 registry's operations; as effects, the engaged operations -- RESERVED,
@@ -68,14 +77,15 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from importlib.resources import files
 from typing import Any, Iterable
 
 from ..runtime_clock import utc_isoformat, whole_second_utc
 from .journal import FORMAT, FORMAT_VERSION, ledger_views, operation_view, runtime_events
 
-CONTRACT_VERSION = "0.4-projet"
-CONTRACT_SCHEMA = "contrat-porte-0.4-projet.schema.json"
+CONTRACT_VERSION = "0.5-projet"
+CONTRACT_SCHEMA = "contrat-porte-0.5-projet.schema.json"
 # Each contract version the gate reads, with its schema and the Studio SPEC
 # versions it may bind. 0.2-projet stays readable for the contracts already
 # written; 0.3-projet adds SPEC version 4 (Translation Studio v8).
@@ -83,12 +93,17 @@ CONTRACT_SCHEMAS = {
     "0.2-projet": ("contrat-porte-0.2-projet.schema.json", (3,)),
     "0.3-projet": ("contrat-porte-0.3-projet.schema.json", (3, 4)),
     "0.4-projet": ("contrat-porte-0.4-projet.schema.json", (3, 4)),
+    "0.5-projet": ("contrat-porte-0.5-projet.schema.json", (3, 4)),
 }
-# 0.4-projet adds the ENFORCE act (REG-ARCH admission policy v0.1-projet,
-# PA-10): an ENFORCE contract carries the act of the admission authority, and
+# 0.4-projet adds the ENFORCE act (REG-ARCH admission policy, PA-10): an
+# ENFORCE contract carries the act of the admission authority, and
 # the gate applies it only when the deployment's register of acts holds that
 # act with the same digest. See ControlGate.
-ACT_FORMAT = "reg-arch/acte-enforce/0.1-projet"
+# 0.5-projet adds the three guard-rails of the admission policy v0.4-projet: the act carries its
+# effective, review and end dates (PA-10) and the cost of refusing (PA-13); the contract says whether
+# a mandated person may approve an operation the control holds (PA-12, see approval.py).
+ACT_FORMAT = "reg-arch/acte-enforce/0.2-projet"
+LONGEST_ACT_DAYS = 90  # PA-10, for the acts that do not name their policy's; the 0.5 schema has the same maximum
 CANDIDATE_ADMISSION = {"status": "CANDIDAT_NON_ADMIS", "admitted_by": None,
                        "evidence_level": "NON_ETABLI", "enforce_act": None}
 STUDIO_MARKER = "reg-translation-studio/controles"
@@ -138,6 +153,48 @@ def act_sha256(act: dict) -> str:
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _instant(text: str) -> datetime:
+    """A date with its time zone. Anything else is refused at load, not discovered at an evaluation."""
+    try:
+        at = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (AttributeError, ValueError) as exc:
+        raise ContractError("ACT_DATES", f"unreadable date {text!r}") from exc
+    if at.tzinfo is None:
+        raise ContractError("ACT_DATES", f"the date {text!r} names no time zone")
+    return at
+
+
+def _check_act_length(start: str, end: str, longest: int) -> None:
+    if not timedelta(0) < _instant(end) - _instant(start) <= timedelta(days=longest):
+        raise ContractError("ACT_DATES", f"an act ends after it starts, {longest} days later at most")
+
+
+def _check_act_dates(act: dict) -> None:
+    """PA-10: decided, then effective, then reviewed, then ended, within the policy's longest duration."""
+    decided, effective, review, end = (_instant(act[k]) for k in ("decided_at", "effective_at", "review_at", "expires_at"))
+    if not decided <= effective < review < end:
+        raise ContractError("ACT_DATES", "the act's dates must follow each other: decided, effective, review, end")
+    _check_act_length(act["effective_at"], act["expires_at"], act["policy"]["max_duration_days"])
+
+
+def _check_refusal_cost(act: dict) -> None:
+    """PA-13: the numbers on the card hold together and come from a SHADOW run the act cites.
+
+    Read here, at load, and nowhere else: the cost never enters a verdict.
+    """
+    cost = act["refusal_cost"]
+    if cost["source"] not in act["shadow_results"]:
+        raise ContractError("ACT_COST", "the cost of refusing comes from a run the act does not cite")
+    wrongly = cost["held_wrongly"]
+    if (cost["operations_held"] > cost["operations_seen"] or cost["amount_held"] > cost["amount_seen"]
+            or (wrongly["known"] and (wrongly["operations"] > cost["operations_held"]
+                                      or wrongly["amount"] > cost["amount_held"]))):
+        raise ContractError("ACT_COST", "the numbers of the cost of refusing contradict each other")
+    renewed = act["renews"]
+    if renewed and (renewed["act_id"] == act["act_id"] or renewed["cost_source_sha256"] == cost["source"]["sha256"]):
+        raise ContractError("ACT_COST", "an act that renews another one is a new act, with a cost computed again (PA-10, 5)")
 
 
 class ContractError(ValueError):
@@ -193,6 +250,13 @@ def build_view(governor, candidate: dict, stage: str) -> dict:
         for r in records
         if r.idempotency_key != key and r.state.value in ENGAGED_STATES
     ]
+    for entry in other:  # what persons were asked and answered is read by the governor, never by a control (PA-12, PA-13)
+        if entry["kernel"] == "approval":
+            entry["rationale"] = "withheld from the controls: an answer to a request of the gate"
+    operations = [operation_view(r, "porte") for r in records]
+    for operation in operations:
+        for name in ("approval_requests", "approval_answers", "approvals"):
+            del operation[name]
     effects.append({
         "idempotency_key": key, "provider_reference": "porte:candidate:" + key,
         "action_type": candidate["action_type"], "agent_id": candidate["agent_id"],
@@ -209,7 +273,7 @@ def build_view(governor, candidate: dict, stage: str) -> dict:
             "note": ("built by the runtime at the gate: the effects listed are the runtime's engaged "
                      "operations and the candidate, not effects observed at a provider"),
         },
-        "operations": [operation_view(r, "porte") for r in records],
+        "operations": operations,
         "provider_effects": effects,
         "ledger": ledger,
         "ledger_other_kernels": other,
@@ -247,11 +311,15 @@ class GateEvaluation:
     rule_id: str = ""
     enforce_act_id: str = ""
     demoted: str = ""
+    act_ends: str = ""      # end date of the act this evaluation was enforced under
+    act_reviewed: bool = True  # False: an older act, whose review date the deployment did not give
+    review_due: str = ""    # the act's review date, once it is past
+    lifted_by: str = ""     # approval_id of the person's yes that lifted this hold (PA-12)
 
     @property
     def enforced(self) -> bool:
-        """True when this evaluation takes permission away (ENFORCE and not NO_OBJECTION)."""
-        return self.mode == ENFORCE and self.outcome != NO_OBJECTION
+        """True when this evaluation takes permission away (ENFORCE, not NO_OBJECTION, not lifted by a yes)."""
+        return self.mode == ENFORCE and self.outcome != NO_OBJECTION and not self.lifted_by
 
     def to_dict(self) -> dict:
         return {
@@ -264,7 +332,8 @@ class GateEvaluation:
             "view_sha256": self.view_sha256, "report_sha256": self.report_sha256,
             "code_sha256": self.code_sha256, "contract_sha256": self.contract_sha256,
             "profile_id": self.profile_id, "rule_id": self.rule_id,
-            "enforce_act_id": self.enforce_act_id, "demoted": self.demoted,
+            "enforce_act_id": self.enforce_act_id, "demoted": self.demoted, "act_ends": self.act_ends,
+            "review_due": self.review_due, "lifted_by": self.lifted_by,
         }
 
     def rationale(self) -> str:
@@ -292,8 +361,10 @@ class GateEvaluation:
 
     def standing(self) -> str:
         if self.mode == ENFORCE and self.enforce_act_id:
-            return (f"Enforced under act {self.enforce_act_id} of the admission authority; "
-                    "not a qualification, not evidence of conformance.")
+            due = f" Its review has been due since {self.review_due}." if self.review_due else ""
+            due = due or ("" if self.act_reviewed else " The deployment gave no review date for this act.")
+            return (f"Enforced under act {self.enforce_act_id} of the admission authority, until {self.act_ends}; "
+                    f"not a qualification, not evidence of conformance.{due}")
         return "Candidate control, not admitted."
 
 
@@ -304,10 +375,14 @@ class GateReport:
     stage: str
     idempotency_key: str
     evaluations: list[GateEvaluation]
+    # Read by the governor from what persons answered (approval.py):
+    lifted: list = field(default_factory=list)    # the yes answers that lift a hold of this run
+    refusals: list = field(default_factory=list)  # (control, why): it holds nothing now, but the last answer is not a yes
+    requests: list = field(default_factory=list)  # what a person can still be asked
 
     @property
     def restricts(self) -> bool:
-        return any(e.enforced for e in self.evaluations)
+        return any(e.enforced for e in self.evaluations) or bool(self.refusals)
 
     @property
     def escalation_requested(self) -> bool:
@@ -316,16 +391,19 @@ class GateReport:
     def as_list(self) -> list[dict]:
         return [e.to_dict() for e in self.evaluations]
 
+    def _holding(self) -> str:
+        return ", ".join([f"{e.control_id} {e.outcome}" for e in self.evaluations if e.enforced]
+                         + [f"{control_id} ({why})" for control_id, why in self.refusals])
+
     def hold_rationale(self) -> str:
-        names = ", ".join(f"{e.control_id} {e.outcome}" for e in self.evaluations if e.enforced)
+        names = self._holding()
         text = f"Control gate ({self.stage}, enforce mode) holds the admission: {names}."
         if self.escalation_requested:
             text += " Escalation requested; escalating stays an operator act (escalate_hold)."
         return text + " Candidate controls, not admitted."
 
     def dispatch_refusal(self) -> str:
-        names = ", ".join(f"{e.control_id} {e.outcome}" for e in self.evaluations if e.enforced)
-        return (f"Control gate ({self.stage}, enforce mode) refuses the dispatch: {names}. "
+        return (f"Control gate ({self.stage}, enforce mode) refuses the dispatch: {self._holding()}. "
                 "No claim, no effect; the operation stays reserved. Candidate controls, not admitted.")
 
 
@@ -355,6 +433,11 @@ class GateContract:
         self.act_sha256 = act_sha256(self.enforce_act) if self.enforce_act else ""
         self.enforce_act_id = ""  # set by ControlGate when the register holds the act
         self.demoted = ""         # set by ControlGate when an ENFORCE contract returns to SHADOW
+        act = self.enforce_act or {}  # dates of the act; 0.4-projet acts have none, the register gives their end
+        self.act_effective_at = act.get("effective_at", "")
+        self.act_review_at = act.get("review_at", "")
+        self.act_ends = act.get("expires_at", "")
+        self.review_due = ""
 
     @classmethod
     def load(cls, contract_path: str, control_path: str) -> "GateContract":
@@ -451,6 +534,9 @@ class GateContract:
                 raise ContractError("ACT_HOLDER", "admission.admitted_by differs from the act's holder")
             if act["does_not_cover"] != contract["fidelity"]["does_not_cover"]:
                 raise ContractError("ACT_DOES_NOT_COVER", "the act does not repeat the contract's does_not_cover word for word")
+            if "expires_at" in act:
+                _check_act_dates(act)
+                _check_refusal_cost(act)
         loaded = cls(contract, contract_bytes, code, params, spec)
         probe = loaded.evaluate(json.dumps(empty_view(loaded.stage), sort_keys=True).encode("utf-8"),
                                 "porte:aucune-operation")
@@ -466,7 +552,9 @@ class GateContract:
             observation_control=self.observation_control, outcome=outcome,
             code_sha256=self.code_sha256, contract_sha256=self.contract_sha256,
             profile_id=self.profile_id, rule_id=self.rule_id,
-            enforce_act_id=self.enforce_act_id, demoted=self.demoted, **fields,
+            enforce_act_id=self.enforce_act_id, demoted=self.demoted,
+            act_ends=self.act_ends if self.mode == ENFORCE else "", act_reviewed=bool(self.act_review_at),
+            review_due=self.review_due, **fields,
         )
 
     def evaluate(self, view_bytes: bytes, candidate_key: str) -> GateEvaluation:
@@ -563,17 +651,26 @@ class ControlGate:
     """The gate contracts of one deployment (see the module docstring)."""
 
     def __init__(self, contracts: Iterable[GateContract], *, enforce_unadmitted: bool = False,
-                 admission_register: dict | None = None):
+                 admission_register: dict | None = None, act_ends: dict | None = None,
+                 act_reviews: dict | None = None):
         """``admission_register``: act_id -> act digest (``act_sha256``), the acts in force for this
         deployment, as the admission authority's register lists them (withdrawn acts are not in
-        it): ENFORCE acts and the G-03 admission acts of the properties they cite. An ENFORCE
-        contract of version 0.4-projet is enforced when the register holds both its act and its
+        it): ENFORCE acts and the G-03 admission acts of the properties they cite. From version
+        0.4-projet on, an ENFORCE contract is enforced when the register holds both its act and its
         property's admission act, each with the same digest. One whose act is absent or differs returns to SHADOW (PA-10: a
         withdrawn act, or a changed code or contract, ends ENFORCE) and says so in every
         evaluation. An ENFORCE contract that carries no act (0.2-projet, 0.3-projet) is refused
         unless ``enforce_unadmitted=True``, which stays for tests and pilots that say so.
+
+        ``act_ends`` and ``act_reviews``: act_id -> end date and act_id -> review date, from the same register,
+        for the acts written before contract 0.5-projet (they cannot carry them). The end comes LONGEST_ACT_DAYS
+        after the act was decided at most, the review before the end. An act without an end date holds nothing:
+        its contract returns to SHADOW (PA-10). Without a review date, every evaluation says that none was given. Such
+        an act enforces from the moment it is in the register: it states no other date. Both dates are compared
+        with the deployment's clock at each evaluation.
         """
         register = dict(admission_register or {})
+        ends, reviews = dict(act_ends or {}), dict(act_reviews or {})
         contracts = list(contracts)
         if not all(isinstance(c, GateContract) for c in contracts):
             raise TypeError("ControlGate takes GateContract objects (GateContract.load)")
@@ -588,6 +685,14 @@ class ControlGate:
             prop = c.enforce_act["property"]["admission_act"]
             if register.get(act_id) == c.act_sha256 and register.get(prop["id"]) == prop["sha256"]:
                 c.enforce_act_id = act_id
+                if not c.act_ends and ends.get(act_id):  # an older act: its dates come from the register
+                    decided = c.enforce_act["decided_at"]
+                    _check_act_length(decided, ends[act_id], LONGEST_ACT_DAYS)
+                    c.act_ends, c.act_review_at = ends[act_id], reviews.get(act_id, "")
+                    if c.act_review_at and not _instant(decided) < _instant(c.act_review_at) < _instant(c.act_ends):
+                        raise ContractError("ACT_DATES", "an act is reviewed after it is decided and before it ends")
+                if not c.act_ends:
+                    c.mode, c.demoted = SHADOW, f"act {act_id} has no end date"
             elif enforce_unadmitted:
                 continue
             else:
@@ -613,6 +718,20 @@ class ControlGate:
     def at(self, stage: str) -> tuple[GateContract, ...]:
         return tuple(c for c in self.contracts if c.stage == stage)
 
+    @staticmethod
+    def as_of(c: GateContract, now: datetime) -> GateContract:
+        """The contract as its act's dates make it at ``now``: SHADOW before the act takes effect and from its end on."""
+        if c.mode != ENFORCE or not c.act_ends:
+            return c
+        c = copy.copy(c)
+        if c.act_effective_at and now < _instant(c.act_effective_at):
+            c.mode, c.demoted = SHADOW, f"act {c.enforce_act_id} takes effect on {c.act_effective_at}"
+        elif now >= _instant(c.act_ends):
+            c.mode, c.demoted = SHADOW, f"act {c.enforce_act_id} ended on {c.act_ends}; only a new act enforces again"
+        elif c.act_review_at and now >= _instant(c.act_review_at):
+            c.review_due = c.act_review_at
+        return c
+
     def evaluate(self, stage: str, governor, candidate: dict) -> GateReport | None:
         """Every contract of ``stage`` for one candidate; None when the stage has none. Never raises."""
         contracts = self.at(stage)
@@ -620,6 +739,8 @@ class ControlGate:
             return None
         key = candidate["idempotency_key"]
         try:
+            now = _instant(utc_isoformat(governor.clock))
+            contracts = tuple(self.as_of(c, now) for c in contracts)
             view_bytes = json.dumps(build_view(governor, candidate, stage), sort_keys=True,
                                     ensure_ascii=False, allow_nan=False).encode("utf-8")
         except Exception as exc:  # no view, no evaluation: fail closed
@@ -627,3 +748,6 @@ class ControlGate:
                 c._evaluation(HOLD, error="VIEW_FAILED", detail=type(exc).__name__) for c in contracts
             ])
         return GateReport(stage, key, [c.evaluate(view_bytes, key) for c in contracts])
+
+    def contract(self, control_id: str) -> GateContract:
+        return next(c for c in self.contracts if c.control_id == control_id)
