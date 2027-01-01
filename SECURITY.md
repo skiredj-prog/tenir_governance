@@ -4,35 +4,52 @@
 
 | Version / Line                         | Supported | Notes |
 |----------------------------------------|-----------|-------|
-| 5.7.7 (published 2026-12-16, tag `v5.7.7`) | Conditional | Current release. Single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. Not REG-qualified, no independent review established. See [the release declaration](docs/5.7.7-release-declaration.md) and [what 5.7.7 excludes](docs/5.7.7-scope.md). |
-| 5.7.6 (published 2026-11-20, tag `v5.7.6`) | Conditional | Previous patch of the 5.7 line, same single-host boundaries. Still receives security fixes, as an exception to the rule below (owner decision of 2026-12-24). |
+| 5.7.8 (tag `v5.7.8`) | Conditional | Current release: 5.7.7 with the `StripeProvider` defect below corrected. Single-host only, with verified production manifest and durable registry. Raft for development and test only; FM-20 open. Not REG-qualified, no independent review established. [The 5.7.7 release declaration](docs/5.7.7-release-declaration.md) and [what 5.7.7 excludes](docs/5.7.7-scope.md) apply to it. |
+| 5.7.7 (published 2026-12-16, tag `v5.7.7`) | ❌ | Contains the `StripeProvider` defect below. Replaced by 5.7.8, which asks for no change in the calling code. |
+| 5.7.6.1 (tag `v5.7.6.1`) | Conditional | 5.7.6 with the `StripeProvider` correction alone, for callers who cannot yet meet what 5.7.7 requires. Same single-host boundaries. This line still receives security fixes, as an exception to the rule below (owner decision of 2026-12-24). |
+| 5.7.6 (published 2026-11-20, tag `v5.7.6`) | ❌ | Contains the `StripeProvider` defect below. Replaced by 5.7.6.1. |
 | 5.7.5 | ❌ | Merged on `main` (`42513bf`) but never tagged or published. |
-| 5.7.0 (published 2026-10-24) | ❌ | No longer supported since 2026-12-24: upgrade to 5.7.7. Its boundaries were: single-host only, with verified production manifest and durable registry. Raft restricted to development/test loopback; FM-20 open. No C3 multi-host or external exactly-once guarantee. |
-| 5.6.1 (published)                      | ✅        | Released 2026-10-20; Raft limited to declared development/test environments and loopback. |
-| 5.6.0 (published GitHub release)       | ⚠️ Limited | Experimental PySyncObj transport; FM-20 open; not approved for production or physical multi-host. |
-| 5.5.x (Agentic Governance Profile)     | ✅        | Prior published line; single-host operational guarantees only. |
-| 5.4.x (Agentic Governance Profile)     | ✅        | Prior supported release line, including HOLD lifecycle and post-execution assessment. |
-| 5.3.x (Agentic Governance Profile)     | ✅        | Supported prior line. Includes two-kernel composition, DurableOperationRegistry, and schema 1.2 conformance; it does not include the v5.4.x assessment layer. |
+| 5.7.0 (published 2026-10-24) | ❌ | Contains the `StripeProvider` defect below. No longer supported since 2026-12-24: upgrade to 5.7.8. Its boundaries were: single-host only, with verified production manifest and durable registry. Raft for development and test only; FM-20 open. No C3 multi-host or external exactly-once guarantee. |
+| 5.6.1 (published)                      | ⚠️ Limited | Contains the `StripeProvider` defect below, with no corrected release in this line: upgrade, or apply the workaround. Released 2026-10-20; Raft limited to declared development/test environments and loopback addresses. |
+| 5.6.0 (published GitHub release)       | ⚠️ Limited | The same defect and the same choice. Experimental PySyncObj transport; FM-20 open; not approved for production or physical multi-host. |
+| 5.5.x (Agentic Governance Profile)     | ⚠️ Limited | The same defect and the same choice. Prior published line; single-host operational guarantees only. |
+| 5.4.x (Agentic Governance Profile)     | ⚠️ Limited | The same defect and the same choice. Prior release line, including HOLD lifecycle and post-execution assessment. |
+| 5.3.x (Agentic Governance Profile)     | ⚠️ Limited | The same defect and the same choice, from 5.3.1; 5.3.0 has no `StripeProvider`. Prior line. Includes two-kernel composition, DurableOperationRegistry, and schema 1.2 conformance; it does not include the v5.4.x assessment layer. |
 | 5.2.x (TENIR 2.0 kernel + R5 hardening)| ✅        | Still supported. |
 | 5.1.x / 5.0.x (IRON OMEGA R5)          | ⚠️ Limited | Security fixes only; migrate to 5.2+ recommended. |
 | Pre-R5 / 4.x and earlier               | ❌        | No longer supported. |
 
-Only the latest patch release within a supported minor line receives security updates. In the 5.7 line, 5.7.7 and 5.7.6 both receive them.
+Only the latest patch release within a supported minor line receives security updates. In the 5.7 line, 5.7.8 and 5.7.6.1 both receive them.
 
-The following commands install the published 5.7.7 distribution. Installation does not imply production suitability; configure the required manifest, durable store, security controls and environment independently:
+The following commands install the published 5.7.8 distribution. Installation does not imply production suitability; configure the required manifest, durable store, security controls and environment independently:
 
 ```bash
-pip install "tenir-governance==5.7.7"
+pip install "tenir-governance==5.7.8"
 # or with extras
-pip install "tenir-governance[api]==5.7.7"
-pip install "tenir-governance[raft]==5.7.7"   # PySyncObj, pickle transport: development and test only, loopback port kept private (FM-20)
+pip install "tenir-governance[api]==5.7.8"
+pip install "tenir-governance[raft]==5.7.8"   # PySyncObj: development and test only, port kept private (FM-20)
 ```
+
+### `StripeProvider`: an operation settled by the payment of another one (5.3.1 through 5.7.7)
+
+Corrected in 5.7.8 and in 5.7.6.1. Only deployments that use `StripeProvider` are concerned.
+
+When the reply to a payment is lost, the operation stays `UNKNOWN` and the runtime looks for its payment in Stripe by the operation's idempotency key. In the affected versions it could take the payment of another operation. It then confirmed the lost operation although nothing had been paid for it, or closed it as failed and gave its budget back although it had been paid. An agent that chose the content or the idempotency key of a payment could cause it. Two keys that differ only by case could cause it with no intent. The [changelog](CHANGELOG.md) describes the three ways, and the published advisories are on [the repository's security page](https://github.com/skiredj-prog/tenir_governance/security/advisories).
+
+If you cannot upgrade, both of these are needed, in any version:
+
+1. refuse or remove every entry of a payment's content whose name starts with `tenir_`;
+2. accept only idempotency keys made of lower-case letters, digits and hyphens.
+
+Versions 5.3.1 to 5.6.0 also close an operation as failed when Stripe's search answers nothing, although a recent payment may not be searchable yet (corrected in 5.6.1). With them, look in Stripe yourself before each reconciliation.
+
+In every case, before you reconcile an operation that an affected version left `UNKNOWN`, compare the amount and the date of the payment with the operation: a payment made by an affected version keeps the name its content gave it.
 
 ### FM-20: Raft transport (open)
 
 FM-20 is **open** in every published version and in the 5.8 development line. The Raft backend refuses production, staging, the multi-host scope and every address other than loopback (`localhost`, `127.0.0.0/8`, `::1`), whatever the version; the constructor rejects a missing, staging or production environment, a multi-host scope and a remote or wildcard address before anything is opened. A loopback restriction is not transport security against a malicious co-resident process or a compromised host.
 
-**Published versions (5.6.0 through 5.7.7).** PySyncObj serializes its commands, journal, snapshots and transport with `pickle`, and members authenticate with one password shared by the cluster, which identifies no single member. Development/test Raft on these lines must receive no untrusted traffic. Correction: **a note of 2026-12-24 withdraws the earlier statement that these versions listen on loopback only.** Through PySyncObj they bind to every interface (`0.0.0.0`) whatever address is configured, so a node created with a loopback address still accepted connections through the host's other addresses; the shared password was still required to go further. Keep the Raft port of these versions reachable by the cluster's members alone.
+**Published versions (5.6.0 through 5.7.8).** PySyncObj serializes its commands, journal, snapshots and transport with `pickle`, and members authenticate with one password shared by the cluster, which identifies no single member. Development/test Raft on these lines must receive no untrusted traffic. Correction: **a note of 2026-12-24 withdraws the earlier statement that these versions listen on loopback only.** Through PySyncObj they bind to every interface (`0.0.0.0`) whatever address is configured, so a node created with a loopback address still accepted connections through the host's other addresses; the shared password was still required to go further. Keep the Raft port of these versions reachable by the cluster's members alone.
 
 **5.8 development line.** The pickled transport, journal, snapshots and command encoding are replaced by closed, bounded JSON formats, members authenticate by their own certificate over mutual TLS 1.3, and a member binds its own address only (`docs/RAFT_PEER_PROTOCOL_V1.md`). This is implemented and tested by its authors; it has had no independent review and no campaign between distinct machines, so FM-20 stays open and multi-host stays refused. A member whose private key is stolen can disturb the cluster until its certificate is revoked. The guards are tied to `deployment_safety.FM20_CLOSURE`, not to the version number.
 
@@ -166,7 +183,7 @@ No claim is made of resistance to a privileged attacker who can modify process m
 
 ## Deployment Recommendations
 
-1. **Pin versions** — Always install a specific release from PyPI (`tenir-governance==5.7.7`).
+1. **Pin versions** — Always install a specific release from PyPI (`tenir-governance==5.7.8`).
 2. **Network isolation** — Bind to localhost or a private interface; terminate TLS at a reverse proxy.
 3. **Secrets management** — Inject tokens and secrets via a secrets manager; never hard-code.
 4. **Least privilege** — Run under a dedicated low-privilege user; restrict filesystem permissions on ledger and registry store.

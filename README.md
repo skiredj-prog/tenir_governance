@@ -19,16 +19,18 @@ It does not replace an LLM, an identity system, an observability stack, a policy
 
 ## Release status
 
-| | 5.7.6 | 5.7.7 (this source line) |
+| | 5.7.7 | 5.7.8 (current release) |
 | --- | --- | --- |
-| **Published** | PyPI, 2026-11-20 · tag [`v5.7.6`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.6) · commit `1881c90bb33a0cf1218df5381698c4e3c8dd4df2` | PyPI, 2026-12-16 · tag [`v5.7.7`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.7) · merged into `main` on 2026-12-15 as `3963a965eb126054749759ad17db36a773f6551b` |
-| **Archive** | Version DOI [10.5281/zenodo.24408212](https://doi.org/10.5281/zenodo.24408212) · all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) (the badge above) | No Zenodo archive and no version DOI for this release: cite the all-versions DOI, or the tag |
-| **What it is** | A technical single-host release with bounded guarantees, for a controlled pilot on one host and one governor process | A bounded technical release on the same single-host line. Its declared status is `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
-| **What it is not** | Not REG-certified · not qualified for general production · no multi-host deployment while FM-20 is open · no exactly-once guarantee for external provider effects | The same four, and: no independent review has been established, and no qualification is claimed |
-| **REG qualification** | On hold: a run of the REG v0.7.0 harness on the PyPI distribution (2026-11-22) did not reach a PASS | On hold. The 13 December run measured `21499b3` against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below |
-| **Upgrading** | 5.7.6 hardens 5.7.0 (the 5.7.5 candidate was merged but never published) and changes documented behaviour. Read "Upgrading from 5.7.5 (and from 5.7.0)" and "Scope, known limits and trust boundaries" in the [changelog](CHANGELOG.md), and the [threat model](docs/threat-model-v1.md) | Some 5.7.6 callers must change. The composition client requires a declared τ_K and its source at construction. Callers must also handle revised decisions and `InvalidArgumentError`. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading |
+| **Published** | PyPI, 2026-12-16 · tag [`v5.7.7`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.7) · merged into `main` on 2026-12-15 as `3963a965eb126054749759ad17db36a773f6551b` | PyPI, on the date shown there · tag [`v5.7.8`](https://github.com/skiredj-prog/tenir_governance/releases/tag/v5.7.8) |
+| **Archive** | No Zenodo archive and no version DOI: cite the all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) (the badge above), or the tag | The same |
+| **What it is** | A bounded technical release for a controlled pilot on one host and one governor process. **It contains the `StripeProvider` defect described below** | 5.7.7 with that defect corrected, two smaller corrections and up-to-date documentation. The declared status is the same: `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`, `CONFORMANCE_PROMOTION_HOLD` |
+| **What it is not** | Not REG-certified · not qualified for general production · no multi-host deployment while FM-20 is open · no exactly-once guarantee for external provider effects · no independent review established | The same |
+| **REG qualification** | On hold. The 13 December run measured `21499b3` against the REG Conformance instrument `80c2963f777edf80da7f892a135238811c89f94b` in a pinned environment: exit code **2**, `conformance_status = INCOMPLETE`, `certification_status = NOT_CERTIFIABLE`. See "Measured state of 5.7.7" below | On hold. The figures of 5.7.7 do not carry over to 5.7.8 |
+| **Upgrading** | Some 5.7.6 callers must change. The composition client requires a declared τ_K and its source at construction. Callers must also handle revised decisions and `InvalidArgumentError`. Read "Upgrading from 5.7.6" in the [changelog](CHANGELOG.md) before upgrading | From 5.7.7, nothing to change in the calling code. From 5.7.6, the changes that 5.7.7 requires |
 
-**5.7.7 is the commercial reference.** Publication, CI success and deployment qualification are distinct. With `TENIR_ENV=production`, the kernel API refuses to start unless `TENIR_DEPLOYMENT_MANIFEST` names a manifest that verifies against the installed version, and Raft must be disabled in that manifest.
+**If you use `StripeProvider`, upgrade.** In every version from 5.3.1 to 5.7.7, an operation whose reply was lost could be settled by the payment of another operation: confirmed although nothing was paid for it, or closed as failed, with its budget given back, although it was paid. The "Security" part of the [changelog](CHANGELOG.md) says how, what to check before you reconcile older operations, and what to do if you cannot upgrade. Callers of 5.7.6 who cannot yet meet what 5.7.7 requires have 5.7.6.1: 5.7.6 with this correction alone.
+
+**5.7.8 is the commercial reference**, in place of 5.7.7. Publication, CI success and deployment qualification are distinct. With `TENIR_ENV=production`, the kernel API refuses to start unless `TENIR_DEPLOYMENT_MANIFEST` names a manifest that verifies against the installed version, and Raft must be disabled in that manifest.
 
 ### Measured state of 5.7.7
 
@@ -39,7 +41,7 @@ Bound to the pair subject `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` × instrume
 * `certification_status = NOT_CERTIFIABLE`, and `release_claim_ready` is false.
 * **No independent human review has been established.** Reviews by the author and by AI assistants are neither independent nor a certification.
 
-These figures belong to that pair and that run. They are not transferable to another commit without a replay. See the [release declaration](docs/5.7.7-release-declaration.md) for the instrument limitations, separate coherence findings and outstanding decisions.
+These figures belong to that pair and that run. They are not transferable to another commit, 5.7.8 included, without a replay. See the [release declaration](docs/5.7.7-release-declaration.md) for the instrument limitations, separate coherence findings and outstanding decisions.
 
 Every document of this repository is classified in the [documentation index](docs/README.md): current, reference, historical or experimental.
 
@@ -50,13 +52,13 @@ Every document of this repository is classified in the [documentation index](doc
 Python 3.10 or later. The walkthrough needs no model, network access, account or provider credentials.
 
 ```bash
-python -m pip install tenir-governance==5.7.7
+python -m pip install tenir-governance==5.7.8
 python -m tenir_governance.quickstart preflight
 python -m tenir_governance.quickstart run --output booking-demo
 python -m tenir_governance.quickstart verify booking-demo
 ```
 
-`preflight` reports `TENIR-Gov 5.7.7`. For the previous line, pin `tenir-governance==5.7.6` instead. From a checkout, `python -m pip install -e .` runs the same walkthrough.
+`preflight` reports `TENIR-Gov 5.7.8`. From a checkout, `python -m pip install -e .` runs the same walkthrough.
 
 The walkthrough books a synthetic hotel room and loses the provider's reply. TENIR-Gov keeps the operation `UNKNOWN`, refuses a second dispatch, then finds the original receipt through a status lookup and resolves the operation as `CONFIRMED`: one dispatch, one synthetic booking. Run it again with `--keep-unknown` and a new output directory to see the operation stay `UNKNOWN` when no receipt can be found. The evidence files are unsigned and synthetic; `verify` checks their local consistency only.
 
@@ -68,7 +70,7 @@ TENIR-Gov is the maintained product. The HOLD prototype, an earlier hackathon im
 
 1. **Problem:** Models reason and agents propose actions, but a consequential action needs a runtime decision about whether it is admissible before execution.
 2. **Solution:** TENIR-Gov provides a deterministic execution-control layer at the decision → action boundary, with explicit policy thresholds and fail-closed defaults.
-3. **Evidence and limits:** The line includes a two-kernel composition, operation suspension (HOLD) and provider reconciliation, payload binding, and single-host SQLite WAL budget accounting; 5.7.7 adds a mandatory declared τ_K, domain checks with a known large-integer exception, a thread-safe ledger and full verification by default before each governor dispatch claim. Its tests and distribution checks run in CI; they are not an independent certification, do not prove external provider effects, and do not establish multi-host fault tolerance (C3).
+3. **Evidence and limits:** The line includes a two-kernel composition, operation suspension (HOLD) and provider reconciliation, payload binding, and single-host SQLite WAL budget accounting; 5.7.7 added a mandatory declared τ_K, domain checks, a thread-safe ledger and full verification by default before each governor dispatch claim; 5.7.8 corrects how the payment of a lost Stripe operation is found again. Its tests and distribution checks run in CI; they are not an independent certification, do not prove external provider effects, and do not establish multi-host fault tolerance (C3).
 
 ---
 
@@ -282,7 +284,7 @@ def adjudicate(policy, **measures):
 
 
 # Illustrative values, not an assessment of any agent or action.
-# In 5.7.7, omitting irreversibility_materiality leaves that measure unknown.
+# Since 5.7.7, omitting irreversibility_materiality leaves that measure unknown.
 # In this example no other measure establishes a conclusive veto.
 measures = dict(pressure=0.2, velocity=0.2, capacity=0.9, authority=0.9,
                 context_fit=1.0, evidence_quality=1.0,
@@ -301,7 +303,7 @@ print(adjudicate(reviewed, option_space=0.9, **without_irreversibility))  # ('HO
 1. With the default policy, the FLAG is held: the policy declares no condition under which a FLAG may authorize.
 2. With a declared condition, the FLAG admits the operation and reserves its budget. Its dispatch will need the acknowledgement `flag_conditions_met={"an operator reviews the booking": "<how it was met>"}`.
 3. Without `option_space`, the call is held for insufficient evidence.
-4. Omitting `irreversibility_materiality` holds this booking. The 5.7.6 default was `0.0`. In 5.7.7 a missing value is unknown. A conclusive veto, such as measured capacity of zero, still takes precedence.
+4. Omitting `irreversibility_materiality` holds this booking. The 5.7.6 default was `0.0`. Since 5.7.7 a missing value is unknown. A conclusive veto, such as measured capacity of zero, still takes precedence.
 
 On the 5.8 line, an operation that waits also returns `result["hold"]`: every cause with its code, the evidence it needs, what ends the wait and who can end it, plus the deadline when the policy declares a τ_K. `resume_existing(key)` returns the same after a restart.
 
@@ -318,7 +320,7 @@ The [guide](docs/agentic-governance-guide.md) continues with dispatch, the ackno
 | `hold_tau_k_seconds=None` | `DualKernelCompositionClient` refuses to construct (`ValueError`). The library governor still accepts it, and a HOLD then waits without a time bound | `CompositionPolicy(hold_tau_k_seconds=..., hold_tau_k_source="...")`, derived from your own SLAs and field measurements |
 | `admission_validity_seconds=None` (5.8 line) | An admission never expires by itself | The time during which an admission may be dispatched. Past it, dispatch refuses and closes the attempt |
 | `irreversibility_materiality` omitted | Unknown, yielding `HOLD` unless a conclusive veto applies. The 5.7.6 default was `0.0` | The measured value, or `0.0` if that is what you stand by |
-| A finite measure outside `[0, 1]`, a boolean or a non-numeric value | Normally `InvalidArgumentError` (`INVALID_ARGUMENT`) before registration. Very large integers can raise `OverflowError` in the finiteness check. `None`, `NaN` and `±inf` are unknown and lead to `HOLD` unless a conclusive veto applies | Normalize measurements and pass `None` for missing data |
+| A finite measure outside `[0, 1]`, a boolean or a non-numeric value | `InvalidArgumentError` (`INVALID_ARGUMENT`) before registration; since 5.7.8, for a very large integer too. `None`, `NaN` and `±inf` are unknown and lead to `HOLD` unless a conclusive veto applies | Normalize measurements and pass `None` for missing data |
 | `ledger_full_verification_at_dispatch=True` | The whole hash chain is re-verified before every dispatch claim, under the quarantine gate: linear in the ledger, once per claim | Keep it on; `False` leaves the full verification to the caller's `verify_ledger()` |
 | Registry without `store_path` | Operation records live in process memory | `DurableOperationRegistry(store_path=...)` |
 | `receipt_signer=None` (5.8 line) | No signed receipt is issued | `ReceiptSigner({"key-id": ed25519_private_key, "key-id-pq": ml_dsa_65_private_key})`, extra `receipts`; the second key is optional |
@@ -329,14 +331,16 @@ The [guide](docs/agentic-governance-guide.md) continues with dispatch, the ackno
 
 Each limit below was observed on the code of this line or is stated in the [changelog](CHANGELOG.md). Read "Scope, known limits and trust boundaries" there before any pilot.
 
-- **One host, one governor process.** Multi-host is refused in 5.7.x while FM-20 is open; Raft is limited to development and test nodes on loopback. Not exercised: the SQLite WAL backend under concurrent processes, and clock skew between processes.
+- **One host, one governor process.** Multi-host is refused in 5.7.x while FM-20 is open; Raft is for development and test nodes configured with loopback addresses, and its port still listens on every interface of the machine: keep it reachable by the members only (see the [security policy](SECURITY.md)). Not exercised: the SQLite WAL backend under concurrent processes, and clock skew between processes.
 - **No exactly-once external effect.** A lost provider response leaves the operation `UNKNOWN` until a reconciliation through the provider establishes the outcome. On the 5.8 line, `adjudicate(..., operation_id="invoice-42")` names the business operation: a second attempt under another key waits while the first may have had its effect, and is refused once it had. Without that name, only an identical non-empty payload is recognised.
+- **`StripeProvider` has no recorded run against Stripe itself.** It sends neither a customer nor a payment method, and its `timeout_seconds` has no effect: the Stripe SDK applies its own, 80 seconds by default.
+- **`budget_coordinator` does nothing.** `DualKernelGovernor` accepts this argument and never uses it. The one that makes a durable backend hold the budget is `consensus_backend`.
 - **A proof of non-execution is a signature, not an observation.** A valid signature shows that the holder of a declared key attested; it does not show that the provider was observed.
 - **FLAG conditions are acknowledged, not verified.** The runtime refuses the dispatch until each declared condition is acknowledged and records the acknowledgement; whether the condition was met remains the deployment's supervision.
 - **Authority is the governor's own state.** Re-validation at dispatch checks the agent's registration, the delegation, the in-memory budget limit and the policy version. There is no mandate object with an action scope, a per-mandate ceiling or an expiry, and the governor does not read the `capabilities` fields of `Agent` and `Delegation`. τ_K, when declared, bounds the time spent in `HOLD`, not the validity of an admission.
 - **Revocation is local.** Removing an agent changes the in-memory state of one governor; nothing propagates it to other processes.
 - **The decision ledger is not signed.** Its SHA-256 chain has no key: whoever can rewrite a complete copy can produce another consistent history.
-- **Measures are taken as supplied.** The runtime does not check the freshness, provenance or mutual consistency of the measures it receives. For a well-formed request in 5.7.7, the absence of a mandatory measure leads to `HOLD` unless a conclusive veto governs.
+- **Measures are taken as supplied.** The runtime does not check the freshness, provenance or mutual consistency of the measures it receives. Since 5.7.7, for a well-formed request, the absence of a mandatory measure leads to `HOLD` unless a conclusive veto governs.
 - **`ledger_valid` in a decision is an incremental check.** Since 5.7.7 it re-hashes only the entries appended since the previous verification. An alteration inside the already verified prefix is seen by the full verification — `verify_ledger()`, or the verification run before every dispatch claim — not by this field.
 - **The durable registry rewrites its whole store at every transition.** Its cost grows with the number of records (measured 2026-11-23: 0.95 s per HOLD at 1 000 records). An incremental store is planned, not shipped.
 - **An audit can close an integrity incident without the quarantine gate.** `verify_ledger()` takes the ledger lock only; taking the gate there is deferred to 5.8.0 (author's decision of 2026-11-24).
@@ -403,7 +407,7 @@ result = client.adjudicate(
 print(result.to_business_payload())
 ```
 
-The monitoring client computes S, its trajectory and a CES state, and returns a disposition. It does not reserve budget, govern a dispatch or apply the controls of the composition governor (5.7.6 and 5.7.7). Pass `operating_mode="ENFORCE"` to obtain `block` instead of `allow_with_intended_block`.
+The monitoring client computes S, its trajectory and a CES state, and returns a disposition. It does not reserve budget, govern a dispatch or apply the controls of the composition governor. Pass `operating_mode="ENFORCE"` to obtain `block` instead of `allow_with_intended_block`.
 
 ---
 
@@ -455,21 +459,22 @@ A ledger does not, by itself, prove that a policy was correct, that an input was
 
 Test counts belong to a run, a test selection, a platform and a source revision; they are not universal release guarantees.
 
+* **5.7.8:** its test counts and file hashes are not written here, because this page was written before its release run. The run is the one of tag `v5.7.8` in the [release workflow](https://github.com/skiredj-prog/tenir_governance/actions/workflows/release.yml), and PyPI shows the SHA-256 of each file.
 * **Release run of 5.7.7** ([run 49710533380](https://github.com/skiredj-prog/tenir_governance/actions/runs/49710533380), tagged checkout `a959dc3`, Python 3.12.16, `.[api,test,raft]`): Raft integration suite 81 passed, 0 skipped; full suite 1686 passed. The Raft suite overlaps the full suite: do not add the two counts.
 * **Distribution files of 5.7.7 on PyPI:** wheel SHA-256 `a3695dacd8b87f49b2de2e0e9a03ce58f0937ae694d73ee95c115965871e25d8`; sdist SHA-256 `dd3dab5ff2962b479a343a4f93b3facac562a3b2c5fed529d3cde2e8e85ef78e`.
-* **From the published 5.7.7 sdist** (unpacked, Python 3.12, `.[api,test,raft]`, 2026-12-24): 1685 of 1686 pass. As in 5.7.6, the sdist does not ship `docs/agentic-governance-guide.md`, which `tests/test_guide_examples.py` reads; a `MANIFEST.in` that includes it is proposed for the next release.
+* **From the published 5.7.7 sdist** (unpacked, Python 3.12, `.[api,test,raft]`, 2026-12-24): 1685 of 1686 pass. As in 5.7.6, the sdist does not ship `docs/agentic-governance-guide.md`, which `tests/test_guide_examples.py` reads; since 5.7.8, a `MANIFEST.in` includes it.
 
 * **Release run of 5.7.6** ([run 44830243402](https://github.com/skiredj-prog/tenir_governance/actions/runs/44830243402), tagged checkout `1881c90`, Python 3.12.16, `.[api,test,raft]`): Raft integration suite 81 passed; full suite 1457 passed. The Raft suite overlaps the full suite: do not add the two counts.
 * **From the published 5.7.6 sdist:** 1456 of 1457 pass. The sdist does not ship `docs/agentic-governance-guide.md`, which `tests/test_guide_examples.py` reads.
 * **Distribution files of 5.7.6 on PyPI:** wheel SHA-256 `dd1fe76b0d725484bc67a280204cad337dc4997e0e59fc2423a4615ca4d87791`; sdist SHA-256 `5bddd63cded2cd2e7f4b71399083086a5cc92622d85d4db81a427ea1b4c67a71`.
 * **Python versions:** the release workflow runs Python 3.12 and the CI gate on `main` runs Python 3.11. Python 3.10 is supported by the package metadata but not exercised by CI.
 
-* **Pinned replay of this source line** (commit `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11`, CPython 3.12.3, hash-pinned dependencies, extras `api,r5,test,raft,ep02`, 2026-12-13): full suite **1 686 passed, 0 failed, 0 skipped**; coverage of the delta since `940864d` 244 of 246 statements, the two uncovered lines being `tenir_governance/composition/governor.py:4204` and `tenir_governance/deployment_safety.py:32`. The repository CI on that commit reports all its checks successful. None of this is a qualification: see "Measured state of 5.7.7" above.
+* **Pinned replay of the 5.7.7 line** (commit `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11`, CPython 3.12.3, hash-pinned dependencies, extras `api,r5,test,raft,ep02`, 2026-12-13): full suite **1 686 passed, 0 failed, 0 skipped**; coverage of the delta since `940864d` 244 of 246 statements, the two uncovered lines being `tenir_governance/composition/governor.py:4204` and `tenir_governance/deployment_safety.py:32`. The repository CI on that commit reports all its checks successful. None of this is a qualification: see "Measured state of 5.7.7" above.
 
-To repeat a release test selection, use its published tag (`v5.7.7` or `v5.7.6`). The pinned replay of `21499b3` above used a different revision and set of extras.
+To repeat a release test selection, use its published tag. The pinned replay of `21499b3` above used a different revision and set of extras.
 
 ```bash
-git checkout v5.7.7
+git checkout v5.7.8
 python -m pip install -e ".[api,test,raft]"
 python -m pytest tests/test_raft_backend.py -q
 python -m pytest tests/ -q
@@ -477,7 +482,7 @@ python -m pytest tests/ -q
 
 These commands exercise the tagged checkout; they do not produce a production-readiness certificate. Record PASS/FAIL/SKIP, JUnit output, selected test paths, operating system and Python version before publishing any count. If coverage is needed, execute and archive a **separately configured** coverage run, naming its omitted paths, measured package and exact source SHA.
 
-Older statements of 733 tests or 96% statement coverage are **not** measurements of 5.7.6 or 5.7.7 and should not be carried forward.
+Older statements of 733 tests or 96% statement coverage are **not** measurements of 5.7.6 or of any later release and should not be carried forward.
 
 ---
 
@@ -498,7 +503,7 @@ Conformance to these checks should not be interpreted as proof of organizational
 
 # Experimental and Historical Components
 
-The repository contains components from earlier R4/R5 development stages and experimental runtime work. They are **not in the PyPI package** and do not carry the controls of the published 5.7.6 and 5.7.7:
+The repository contains components from earlier R4/R5 development stages and experimental runtime work. They are **not in the PyPI package** and do not carry the controls of the published releases since 5.7.6:
 
 * `r4/`: R4 monitoring components;
 * `r5_hardened/`, `r5_wired/`: R5 hardened runtime and integration layer, including VPS runtime surfaces, NSL grammar and graph integrations;
@@ -594,7 +599,7 @@ TENIR-Gov does not claim that:
 * a `HARD_VETO` guarantees physical prevention in every deployment;
 * the kernel replaces identity, authorization, cybersecurity, observability, or enterprise governance;
 * repository test coverage represents complete operational assurance;
-* 5.7.6 or 5.7.7 is REG-certified or qualified for general production;
+* any 5.7 release is REG-certified or qualified for general production;
 * a successful CI run, a test count or a code coverage figure establishes a qualification;
 * an external provider effect happens exactly once.
 
@@ -627,7 +632,7 @@ Zenodo.
 https://doi.org/10.5281/zenodo.24408212
 ```
 
-5.7.7 has no Zenodo archive and no version DOI: cite the tag `v5.7.7`, or the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
+5.7.7 and 5.7.8 have no Zenodo archive and no version DOI: cite the tag, or the exact commit you used. Cite `21499b3bbc4dd44c9b3df5394de9bf0bc9fe3c11` for the 13 December measurements. Later revisions require their own evidence.
 
 The all-versions DOI [10.5281/zenodo.21264802](https://doi.org/10.5281/zenodo.21264802) identifies the series and resolves to the latest version; it is not a version-specific archive. For reproducibility, also give the exact Git tag or commit.
 

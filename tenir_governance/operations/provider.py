@@ -114,6 +114,9 @@ class DispatchProvider(Protocol):
     4. Return UNKNOWN on timeout or ambiguous response — never FAILED.
     5. Be safe to call multiple times with the same idempotency key
        (provider-side deduplication is the provider's responsibility).
+    6. Reconcile an operation only on an effect that carries exactly its
+       idempotency key. ``metadata`` is the caller's content: it must not be
+       able to replace the key the provider records with the effect.
     """
 
     def execute(
@@ -348,7 +351,7 @@ class StripeProvider:
         )
 
     Note: This adapter requires the `stripe` package. Install with:
-        pip install tenir-governance[stripe]
+        pip install stripe
 
     The adapter fails closed: any unhandled exception returns UNKNOWN,
     never CONFIRMED.
@@ -363,7 +366,9 @@ class StripeProvider:
         """
         Args:
             api_key: Stripe API key (sk_test_... or sk_live_...).
-            timeout_seconds: Request timeout. On timeout, returns UNKNOWN.
+            timeout_seconds: Not applied: the Stripe SDK does not read it and
+                keeps its own request timeout, 80 seconds by default. On
+                timeout, returns UNKNOWN.
             currency: Default currency for payments.
         """
         self._api_key = api_key
@@ -379,7 +384,7 @@ class StripeProvider:
             except ImportError as e:
                 raise ImportError(
                     "Stripe provider requires the 'stripe' package. "
-                    "Install with: pip install tenir-governance[stripe]"
+                    "Install with: pip install stripe"
                 ) from e
             stripe.api_key = self._api_key
             stripe.timeout = self._timeout
@@ -408,12 +413,14 @@ class StripeProvider:
             # Convert amount to cents (Stripe requires integer cents)
             amount_cents = int(round(amount * 100))
 
-            # Build Stripe metadata
+            # The runtime's own entries come last: reconcile() finds a payment
+            # by its tenir_idempotency_key, and the caller's content must not be
+            # able to give its payment the name of another operation.
             stripe_metadata = {
+                **{k: str(v) for k, v in metadata.items()},
                 "tenir_agent_id": agent_id,
                 "tenir_action_type": action_type,
                 "tenir_idempotency_key": idempotency_key,
-                **{k: str(v) for k, v in metadata.items()},
             }
 
             # Create a PaymentIntent with the idempotency key
@@ -499,6 +506,14 @@ class StripeProvider:
                 latency_ms=elapsed_ms,
             )
 
+    @staticmethod
+    def _key_on(intent) -> str | None:
+        """The idempotency key a PaymentIntent carries in its metadata, if any."""
+        try:
+            return intent.metadata["tenir_idempotency_key"]
+        except (AttributeError, KeyError, TypeError):
+            return None
+
     def reconcile(
         self,
         idempotency_key: str,
@@ -508,7 +523,10 @@ class StripeProvider:
 
         If we have a provider reference (PaymentIntent ID), retrieve it.
         Otherwise, search for the PaymentIntent by idempotency key
-        (via the metadata we stored).
+        (via the metadata we stored). The search only proposes candidates:
+        Stripe compares without regard to case, and a quote in the key can
+        widen the query. A payment settles this operation only if it carries
+        exactly its key and no other one does.
         """
         try:
             stripe = self._get_stripe()
@@ -518,11 +536,13 @@ class StripeProvider:
                 intent = stripe.PaymentIntent.retrieve(provider_reference)
             else:
                 # Search by metadata
-                intents = stripe.PaymentIntent.search(
-                    query=f'metadata["tenir_idempotency_key"]:"{idempotency_key}"',
-                    limit=1,
+                quoted = idempotency_key.replace('"', '\\"')
+                found = stripe.PaymentIntent.search(
+                    query=f'metadata["tenir_idempotency_key"]:"{quoted}"',
+                    limit=100,
                 )
-                if not intents.data:
+                named = [i for i in found.data if self._key_on(i) == idempotency_key]
+                if not named:
                     # Stripe search is not authoritative proof of non-execution:
                     # indexing may lag, so releasing/refunding here could permit
                     # a duplicate external effect. Keep the operation UNKNOWN.
@@ -531,7 +551,18 @@ class StripeProvider:
                         outcome=ProviderOutcome.UNKNOWN,
                         error="No PaymentIntent visible yet; absence from search does not prove non-execution",
                     )
-                intent = intents.data[0]
+                if len(named) > 1 or getattr(found, "has_more", False):
+                    intent_ids = [i.id for i in named]
+                    return ReconciliationResult(
+                        resolved=False,
+                        outcome=ProviderOutcome.UNKNOWN,
+                        raw_response={"intent_ids": intent_ids},
+                        error=(
+                            "This operation's key does not single out one PaymentIntent; "
+                            f"a person must tell which one is its payment: {', '.join(intent_ids)}"
+                        ),
+                    )
+                intent = named[0]
 
             if intent.status == "succeeded":
                 return ReconciliationResult(

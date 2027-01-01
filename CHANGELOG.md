@@ -74,15 +74,60 @@ The control gate (`DualKernelGovernor(control_gate=…)`, `tenir_governance/cont
 **Added.**
 
 - **A mandated person can approve, or refuse, one operation the gate holds** (`controls/approval.py`). A person could already close such an operation, never let it go. The governor writes the request and keeps it with the operation (`approval_requests` in the results: the operation, the version of the rule, what the control found). `answer_hold(idempotency_key, record)` receives a signed record that answers it, yes or no. It is an act of its own: it admits, sends and closes nothing, and `resolve_hold` and `dispatch` read what was kept. A no counts as soon as it is received and holds the operation, even when the rule has stopped objecting. Every no changes the reference of the request (`hold_ref`) to a digest of the hold and of every no received so far; the request under that reference shows them with their reasons, and only a yes that names it lifts the hold. The order between a no and a yes therefore rests on no clock. When the same agent, action, target, amount and content come back under another idempotency key, the request shows the noes already given elsewhere (`refused_elsewhere`) and the ledger carries a `SIGNAL` entry, whether or not a rule objects; neither holds anything. The deployment's `approval_verifier` says who signed and under which mandate when the answer is received (`authorize`), then whether a yes still holds when it is about to lift a hold (`still_holds`, which consumes nothing) and immediately before the claim (`engage`, which consumes it). One yes covers one operation, one rule and one finding, once, for 24 hours at most; when it has expired or was withdrawn, the request is made again and a new yes replaces it. It never lifts a kernel decision, the quarantine, a budget or τ_K. The hold and every answer, accepted or not, stay in the ledger with the name, the mandate and the reason; the registry store keeps the accepted ones, and an accepted answer that the ledger could not write is written at the next reading of the operation, which cannot leave without it. **Without a verifier every answer is refused, and this package ships none.**
-- **A request says when nobody can approve, why, and whom to ask**: the rule admits no yes, the rule or the operation has changed since the request, the amount is not a whole number of hundredths, or the record was written by 5.7.7 or earlier and does not say since when the operation waits.
+- **A request says when nobody can approve, why, and whom to ask**: the rule admits no yes, the rule or the operation has changed since the request, the amount is not a whole number of hundredths, or the record was written by a 5.7 version or earlier and does not say since when the operation waits.
 - **A contract says whether a person may approve** (`human_approval`: the role and the longest validity, or why not and whom to ask). Text made of spaces is refused.
 - **An act states what refusing cost in the SHADOW run it cites** (`refusal_cost`: operations and amounts held, how many were held wrongly or why that is unknown, how an operation can satisfy the rule today, how many yes to expect from persons, the best argument against enforcing). An act that renews another one says which (`renews`) and is refused when it reuses the same cost. The gate cannot tell that an act presented as a first one renews another: that is for the admission authority to check. All of it is checked when the contract loads and no verdict reads it. `refusal_report(governor)` then counts, from the ledger and the registry, the operations each control held, for how much, what became of them and which ones still wait, beside the figures the act announced.
 
 **What this is not.** It was written with AI assistance. An AI outside the project, run by the owner, reviewed the first version and found ten gaps, three of which let a simulated payment leave after a person's no; they were reproduced and corrected here, and the corrections have not been reviewed by a person. The measurements so far use synthetic operations in one process. The approval contract D-05 and gate G-05 of REG-ARCH are not adopted, and the verifier in the test suite is a stand-in. Answers pass through the library only, not through the SDK client or an HTTP route. After a no, anyone who holds the mandate can say yes, not only the person who said no. A no holds the operation it names, not the same payment presented under another key: once the act has ended, that payment leaves without a yes. This is signalled, not stopped. If the runtime's clock goes back to before an operation was held, no yes is received until it is set right: the operation stays held. The operation record carries no currency. The three guard-rails do not cover: a `MissionInvariant` with `severity="hard"`, which can block every operation with no act and no end; a kernel veto and a `HOLD` for a missing measure, which no approval lifts; `fail()`, which closes a held operation without a name or a reason; and `enforce_unadmitted=True`, kept for tests, which enforces contracts that have no act in force.
 
+## [5.7.8] — Security fix for `StripeProvider`, same line and same boundaries as 5.7.7
+
+Tagged `v5.7.8`. The publication date is the one PyPI shows. This release is 5.7.7 with one security defect corrected, the corrections postponed from 5.7.7, and the documentation brought up to date. Its boundaries are those of 5.7.7: one host, one governor process, not REG-qualified, `INDEPENDENT_REVIEW_NOT_ESTABLISHED`, `HOLD_REG`. **No independent review of this release has been established.** The changes were written and tested with AI assistance. The REG measurements of 5.7.7 belong to the revision they were made on and do not carry over.
+
+### Security
+
+- **With `StripeProvider`, a lost operation could be settled by the payment of another one.** When the reply to a payment is lost, the operation stays `UNKNOWN`, and `reconcile_unknown()` looks for its payment in Stripe by the operation's idempotency key. Three ways led to a payment made for another operation:
+  1. the content of a payment was written over the runtime's own metadata, so a content that carried `tenir_idempotency_key` gave its payment the name of another operation;
+  2. Stripe compares without regard to case, so the payment of `Invoice-900` answered for `invoice-900`;
+  3. a double quote in an idempotency key changed the search itself, up to accepting any payment that succeeded.
+
+  If that other payment had succeeded, the lost operation became `CONFIRMED`. If it had not, the operation became `FAILED` and its budget was given back, even when its own payment had really been made, so it could be paid twice. The three ways exist in every published version from 5.3.1 to 5.7.7. They require `StripeProvider`, a lost reply, and a content or a key that an agent chose. For the second one, two keys that differ by case are enough, with no intent.
+
+  The runtime's metadata is now written last and cannot be replaced, quotes are escaped, and a payment settles an operation only if it carries exactly its key. When several payments carry it, or when the answer does not fit in one page, the operation stays `UNKNOWN` and `provider_error` names the payments, for a person to tell which one is right and to settle the operation: `confirm()`, or `fail()` with an authenticated attestation that it was not executed.
+- **Check the operations an earlier version left `UNKNOWN` before you reconcile them.** A payment made by an affected version keeps the name its content gave it, and this release cannot tell that name from a true one. Compare the amount and the date with the operation. Stripe's list of events, which goes back 30 days, also gives the key really used: `request.idempotency_key` of the payment's `payment_intent.created` event.
+- **If you cannot upgrade**, refuse or remove every entry of a payment's content whose name starts with `tenir_`, and accept only idempotency keys made of lower-case letters, digits and hyphens. This closes the three ways in any version. Versions 5.3.1 to 5.6.0 have another defect here, corrected in 5.6.1: they close an operation as `FAILED` when Stripe's search answers nothing, although a recent payment may not be searchable yet. With them, look in Stripe yourself before each reconciliation.
+
+The defect was reproduced in the adapter of every affected version, and through the whole runtime with 5.7.6 and 5.7.7, using the published packages and the Stripe SDK against a local simulator written from Stripe's documentation, never against Stripe itself. An explicit `provider_reference` given to `reconcile()` is still taken as it is: the governor never gives one. A provider written on the model of `StripeProvider` needs the same corrections.
+
+### Upgrading from 5.7.7
+
+Nothing has to change in the calling code. Two results can differ: `reconcile_unknown()` can leave `UNKNOWN` an operation that 5.7.7 would have settled with another payment, and a very large integer given as a measure now raises `InvalidArgumentError` instead of `OverflowError`. From 5.7.6, read “Upgrading from 5.7.6” below.
+
+### Fixed
+
+- **A slow budget backend no longer delays an emergency quarantine.** When a re-adjudication took a reservation and the operation could not leave its `HOLD`, the reservation was given back while the quarantine locks were held. It is now given back after they are released.
+- **A measure no float can hold is refused as `INVALID_ARGUMENT`.** `10**400` made `adjudicate()` and `resolve_hold()` raise `OverflowError` instead of the documented `InvalidArgumentError`, and left no trace in the ledger. Nothing was registered or reserved before either.
+- `StripeProvider` told users to install `tenir-governance[stripe]`, an extra that does not exist. The package to install is `stripe`.
+- The 5.7.7 entry below gave one reason for an `option_space` that is absent or not finite; there are two. `demo.py` asked for 5.5.0, which cannot run it.
+
 ### Packaging
 
-- **The source distribution now carries the files the test suite reads.** `tests/test_guide_examples.py` executes every Python block of `docs/agentic-governance-guide.md`, but no `MANIFEST.in` existed, so the sdist shipped the tests without the guide: run from an unpacked 5.7.6 or 5.7.7 sdist the suite reported one failure, `FileNotFoundError` on that path, with nothing wrong in the code. The guide, this changelog and `CITATION.cff` now travel with the sdist. Published wheels and the published 5.7.7 distribution are unchanged; this takes effect in the next release's artifacts.
+- **The source distribution now carries the files the test suite reads.** The published 5.7.6 and 5.7.7 source distributions had the tests without `docs/agentic-governance-guide.md`, which one of them reads, so one test failed there with nothing wrong in the code. A `MANIFEST.in` now adds the guide, this changelog and `CITATION.cff`.
+
+### Documentation
+
+- The corrections already merged on `main` since 5.7.7 are included: the release is described as published, every document is classified in [`docs/README.md`](docs/README.md), and `tenir-gov-scope.md` no longer presents REG-ARCH, which is not ratified, as normative.
+- `SECURITY.md` states that development Raft listens on every interface of the machine, whatever address is configured, in every published version since 5.6.0. This release does not change it (FM-20).
+
+### Limits found while preparing this release, not changed
+
+- `StripeProvider` sends neither a customer nor a payment method, and no run against Stripe itself is recorded. Its `timeout_seconds` has no effect: the SDK does not read it and applies its own timeout, 80 seconds by default.
+- `DualKernelGovernor(budget_coordinator=...)` is accepted and never used. The argument that makes a durable backend hold the budget is `consensus_backend`.
+- `TenirKernel`, when called directly, still raises `OverflowError` on a very large integer.
+
+### Tests
+
+- 36 new cases: 8 in `tests/test_provider.py`, 2 in `tests/test_hold_readjudication_compensation.py`, 26 in `tests/test_declared_domain_rejection.py`. All 36 fail on the 5.7.7 code. The number of tests that pass belongs to a run: it is in the release run of the tag, not here.
 
 ## [5.7.7] — 2026-12-16 — Single-host technical release with bounded guarantees, not REG-qualified
 
@@ -122,7 +167,7 @@ Candidate prepared on 2026-11-23 on `1881c90` (v5.7.6) and replayed on 2026-11-2
 - **An omitted `irreversibility_materiality` is now an unknown measure, no longer `0.0`.** In 5.7.6 the argument defaulted to `0.0`, the most favourable value of that axis, so a caller that never measured it was adjudicated as if it had measured no irreversibility at all. It now defaults to `None`: omitted, the axis is unknown, the attempt is held unless a conclusive veto governs, exactly like the six other mandatory measures, and `declared_unmeasured` names it (author's decision of 2026-11-23 04:54 UTC, after the reviews of the same day: no favourable default for an unmeasured axis, decision D2 of 19 November applied to this axis). An omission can therefore change a previous admission into `HOLD`. Supply a measured value when available. `0.0` passed explicitly is a measure and keeps the 5.7.6 result.
 - **A malformed request now raises `InvalidArgumentError`, it no longer returns a `HARD_VETO`.** A payload that is not canonical JSON, an invalid amount (negative, zero with a resource named, NaN, ±inf, a boolean), a missing Profile S payload digest or invalid Profile S identities are refused at the API boundary: `adjudicate` and `resolve_hold` raise `tenir_governance.composition.InvalidArgumentError` (a `ValueError`, `code = "INVALID_ARGUMENT"`, `field`, `passage_id`, `idempotency_key`, `to_dict()`). Nothing is registered, reserved or adjudicated, and the ledger records the refusal under kernel `api`, decision `INVALID_ARGUMENT`, never as a composed decision (point R8 of the review of 2026-11-23). In 5.7.6 the same requests returned a `HARD_VETO` dict with `operation_state = "not_registered"`, which read like a governance veto. A caller that tested `composed_decision == "HARD_VETO"` on these requests must catch the exception; a transport maps it to its own invalid-argument rejection.
 - **A geometry whose facet reads a never-measured axis is rejected at construction.** `ScoringKernelAdapter` raises `ValueError` when any facet of the kernel geometry, hard or soft, reads `cooperative_control_score`, `trajectory_risk_score`, `manipulation_risk` or `drift`: this interface never measures those axes, so such a facet would be evaluated on a placeholder, never on a measure (point R7). The reference geometry reads none of them and is unaffected. A deployment with a custom geometry on one of those axes must measure the axis through the interface, or remove the facet.
-- **An absent or non-finite `option_space` is unknown.** Without a conclusive veto it gives `HOLD`, and the reason now reads `INSUFFICIENT_EVIDENCE: absent measure(s) option_space …` instead of `option_space unmeasured`, `declared_unmeasured` lists it with the four never-measured axes, and the HOLD reserves nothing (above).
+- **An absent or non-finite `option_space` is unknown.** Without a conclusive veto it gives `HOLD`, and the reason now reads `INSUFFICIENT_EVIDENCE: absent measure(s) option_space …` when it is absent, or `INSUFFICIENT_EVIDENCE: invalid measure(s) (non-finite) option_space …` when it is `NaN` or infinite, instead of `option_space unmeasured`, `declared_unmeasured` lists it with the four never-measured axes, and the HOLD reserves nothing (above).
 
 ### Changed
 
@@ -196,6 +241,32 @@ This addendum is appended; the 5.7.6 entry below and the evidence of that releas
 - **Tests on the distribution: 1456 of 1457.** The 1457 tests of the release workflow ran on the tagged checkout. From the sdist, `tests/test_guide_examples.py` fails because the sdist does not ship `docs/agentic-governance-guide.md`.
 
 5.7.6 stays what its entry says: a technical single-host release with bounded guarantees, not REG-certified. The PyPI and GitHub releases stay published; no withdrawal and no emergency fix follow from these results.
+
+## [5.7.6.1] — Security fix for `StripeProvider`, nothing else changed from 5.7.6
+
+Tagged `v5.7.6.1`. The publication date is the one PyPI shows. This release is for deployments of 5.7.6 that cannot yet meet what 5.7.7 requires; everyone else should install the current release. It has the boundaries of 5.7.6: one host, one governor process, not REG-qualified. **No independent review of this release has been established.** The change was written and tested with AI assistance.
+
+### Security
+
+- **With `StripeProvider`, a lost operation could be settled by the payment of another one.** When the reply to a payment is lost, the operation stays `UNKNOWN`, and `reconcile_unknown()` looks for its payment in Stripe by the operation's idempotency key. Three ways led to a payment made for another operation:
+  1. the content of a payment was written over the runtime's own metadata, so a content that carried `tenir_idempotency_key` gave its payment the name of another operation;
+  2. Stripe compares without regard to case, so the payment of `Invoice-900` answered for `invoice-900`;
+  3. a double quote in an idempotency key changed the search itself, up to accepting any payment that succeeded.
+
+  If that other payment had succeeded, the lost operation became `CONFIRMED`. If it had not, the operation became `FAILED` and its budget was given back, even when its own payment had really been made, so it could be paid twice. The three ways exist in every published version from 5.3.1 to 5.7.7.
+
+  The runtime's metadata is now written last and cannot be replaced, quotes are escaped, and a payment settles an operation only if it carries exactly its key. When several payments carry it, or when the answer does not fit in one page, the operation stays `UNKNOWN` and `provider_error` names the payments, for a person to tell which one is right and to settle the operation: `confirm()`, or `fail()` with an authenticated attestation that it was not executed.
+- **Check the operations an earlier version left `UNKNOWN` before you reconcile them.** A payment made by an affected version keeps the name its content gave it, and this release cannot tell that name from a true one. Compare the amount and the date with the operation. Stripe's list of events, which goes back 30 days, also gives the key really used: `request.idempotency_key` of the payment's `payment_intent.created` event.
+- **If you cannot upgrade**, refuse or remove every entry of a payment's content whose name starts with `tenir_`, and accept only idempotency keys made of lower-case letters, digits and hyphens. This closes the three ways in any version.
+
+### Upgrading from 5.7.6
+
+Nothing has to change in the calling code. In production, the `release.version` of the deployment manifest must be `5.7.6.1`; the manifest schema now accepts a number in four parts.
+
+### Packaging
+
+- The package page is new and short. The one of 5.7.6 had errors that were corrected in 5.7.7.
+- As in 5.7.6, the source distribution lacks `docs/agentic-governance-guide.md`: `tests/test_guide_examples.py`, run from it, fails. 5.7.8 includes the file.
 
 ## [5.7.6] — 2026-11-20 — Single-host pilot line: the three 5.7.5 trust boundaries closed, #141 fixed
 
